@@ -3,6 +3,10 @@
 // on the same machine as the VPN, so this is their real route to the VPN.
 // Browsers can't send real pings, so a request that never comes back stands
 // in for a lost packet.
+//
+// The site itself sits behind Cloudflare, whose nearest edge to Sri Lanka is
+// in Mumbai, so a test through the site measures a detour. NEXT_PUBLIC_PING_URL
+// names an address that reaches the server directly, as the VPN does.
 
 export type Verdict = "good" | "slower" | "slow" | "unstable" | "lossy";
 
@@ -90,10 +94,19 @@ export function judge(times: (number | null)[]): Quality {
 export const RETEST_AFTER_S = 30;
 export const STALE_AFTER_MS = 2 * 60_000;
 
+const DIRECT = process.env.NEXT_PUBLIC_PING_URL ? `${process.env.NEXT_PUBLIC_PING_URL.replace(/\/+$/, "")}/api/ping` : null;
+const VIA_SITE = `${process.env.NEXT_PUBLIC_API_BASE_URL ?? ""}/api/ping`;
+
 export async function checkConnection(signal: AbortSignal): Promise<Quality | Limited | null> {
-  const base = `${process.env.NEXT_PUBLIC_API_BASE_URL ?? ""}/api/ping`;
-  // The first request also sets up the connection, so it isn't counted.
-  const first = await roundTrip(`${base}?n=0`, signal);
+  // The first request also sets up the connection, so it isn't counted. If
+  // the direct address doesn't answer (a network that blocks its port, say),
+  // test through the site instead.
+  let base = DIRECT ?? VIA_SITE;
+  let first = await roundTrip(`${base}?n=0`, signal);
+  if (first === null && base !== VIA_SITE && !signal.aborted) {
+    base = VIA_SITE;
+    first = await roundTrip(`${base}?n=0`, signal);
+  }
   if (first !== null && typeof first === "object") return first;
   const times: (number | null)[] = [];
   for (let i = 1; i <= SAMPLES; i++) {

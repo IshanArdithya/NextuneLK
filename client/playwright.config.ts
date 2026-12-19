@@ -31,5 +31,7 @@ export default defineConfig({
         url: `http://localhost:${port}`,
         reuseExistingServer: true,
         timeout: 180_000,
+        // The connection check's direct address; the mocks answer it (see mock-api.ts).
+        env: { NEXT_PUBLIC_PING_URL: "https://ping.e2e.test" },
       },
 });

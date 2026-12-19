@@ -178,6 +178,7 @@ export function guides() {
 }
 
 export interface Recorded {
+  host: string;
   method: string;
   path: string;
   query: Record<string, string>;
@@ -185,12 +186,17 @@ export interface Recorded {
 }
 
 /** Answers every /api call from the fixtures above and records the requests. */
+export const PING_HOST = "ping.e2e.test";
+
 // How /api/ping answers request n of the usage page's connection check:
 // a delay in ms, "drop" for a request that never comes back, or "limit" for
 // the server's 429.
 export type PingAnswer = (n: number) => number | "drop" | "limit";
 
-export async function mockApi(page: Page, opts: { signedIn?: boolean; linkReport?: unknown; ping?: PingAnswer } = {}) {
+// pingHostDown: the connection check's direct address (NEXT_PUBLIC_PING_URL,
+// https://ping.e2e.test in the tests) doesn't answer, as on a network that
+// blocks its port.
+export async function mockApi(page: Page, opts: { signedIn?: boolean; linkReport?: unknown; ping?: PingAnswer; pingHostDown?: boolean } = {}) {
   const calls: Recorded[] = [];
   const ok = (obj: unknown, extra: Record<string, unknown> = {}) => ({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, obj, ...extra }) });
 
@@ -205,14 +211,17 @@ export async function mockApi(page: Page, opts: { signedIn?: boolean; linkReport
     } catch {
       body = req.postData();
     }
-    calls.push({ method, path: p, query: Object.fromEntries(url.searchParams), body });
+    calls.push({ host: url.host, method, path: p, query: Object.fromEntries(url.searchParams), body });
 
     if (p === "/ping") {
+      if (opts.pingHostDown && url.host === PING_HOST) return route.abort("connectionrefused");
+      // The direct address is another origin: answer the way its nginx does.
+      const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Expose-Headers": "Retry-After" };
       const answer = opts.ping?.(Number(url.searchParams.get("n"))) ?? 0;
       if (answer === "drop") return route.abort("timedout");
-      if (answer === "limit") return route.fulfill({ status: 429, headers: { "Retry-After": "42" }, contentType: "application/json", body: JSON.stringify({ success: false, msg: "Too Many Requests" }) });
+      if (answer === "limit") return route.fulfill({ status: 429, headers: { ...cors, "Retry-After": "42" }, contentType: "application/json", body: JSON.stringify({ success: false, msg: "Too Many Requests" }) });
       if (answer > 0) await new Promise((r) => setTimeout(r, answer));
-      return route.fulfill({ status: 204, headers: { "Cache-Control": "no-store" } });
+      return route.fulfill({ status: 204, headers: { ...cors, "Cache-Control": "no-store" } });
     }
     if (p === "/auth/session") {
       return opts.signedIn === false

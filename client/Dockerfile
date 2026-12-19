@@ -30,6 +30,11 @@ ENV API_INTERNAL_URL=$API_INTERNAL_URL
 ARG NEXT_PUBLIC_ADMIN_URI_PATH
 ENV NEXT_PUBLIC_ADMIN_URI_PATH=$NEXT_PUBLIC_ADMIN_URI_PATH
 
+# Where the usage page's connection check reaches the server directly, past
+# Cloudflare (e.g. https://ping.nextune.live:2053). Empty: through the site.
+ARG NEXT_PUBLIC_PING_URL
+ENV NEXT_PUBLIC_PING_URL=$NEXT_PUBLIC_PING_URL
+
 # Disable telemetry during build
 ENV NEXT_TELEMETRY_DISABLED=1
 
