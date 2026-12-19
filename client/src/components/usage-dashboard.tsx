@@ -182,9 +182,9 @@ function ConnectionTile({
   let detail = serverDown ? "We're on it. Try again soon." : "No problems right now";
   let hint: string | null = null;
 
-  if (!serverDown && testing) {
+  if (!serverDown && testing && !quality) {
     detail = "Testing your connection...";
-  } else if (!serverDown && limited) {
+  } else if (!serverDown && limited && !testing) {
     detail = "Too many tests from your connection. The server is fine; try again in a minute.";
   } else if (!serverDown && quality) {
     const q = quality;
@@ -221,22 +221,24 @@ function ConnectionTile({
         {testing && !serverDown ? (
           <Loader2 size={16} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
         ) : (
-          <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} />
+          <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
+            <span className={`h-2.5 w-2.5 rounded-full ${dot}`} />
+          </span>
         )}
         {title}
       </dd>
       <dd className="mt-1 text-[15px]">{detail}</dd>
       {hint && <dd className="mt-2 text-[15px] text-ink/70">{hint}</dd>}
-      {!serverDown && !testing && (quality || limited) && (
+      {!serverDown && (quality || limited) && (
         <dd className="mt-3">
           <button
             type="button"
             onClick={onRetest}
-            disabled={wait > 0}
+            disabled={testing || wait > 0}
             className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-ink-deep underline underline-offset-4 hover:text-sea-deep focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-coral disabled:cursor-not-allowed disabled:text-ink/70 disabled:no-underline"
           >
             <RefreshCw size={14} aria-hidden="true" />
-            {wait > 0 ? `Test again in ${wait}s` : "Test again"}
+            {testing ? "Testing..." : wait > 0 ? `Test again in ${wait}s` : "Test again"}
           </button>
         </dd>
       )}
@@ -723,7 +725,7 @@ function UsageDashboardInner() {
         </div>
         <div className="rounded-3xl bg-white/60 p-6">
           <p className="text-[18px] font-bold">Connected but nothing loads?</p>
-          <p className="mt-1 text-[17px]">Turn the VPN off and on again, then check here that your plan is still active.</p>
+          <p className="mt-1 text-[17px]">Turn the VPN off and on again, or restart your Wi-Fi router or phone. Then check here that your plan is still active.</p>
         </div>
       </div>
     </section>

@@ -31,7 +31,7 @@ const familjen = Familjen_Grotesk({
 });
 
 export const metadata: Metadata = {
-  title: "NextuneLK: a VPN for Sri Lanka",
+  title: "NextuneLK VPN",
   description:
     "A VPN for Sri Lanka from LKR 250 a month: Singapore servers with 10 Gbps ports and no throttling. Check your data and set up your device.",
 };
