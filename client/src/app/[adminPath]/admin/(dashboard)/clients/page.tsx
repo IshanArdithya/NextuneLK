@@ -1,10 +1,12 @@
-import AdminDashboard from "@/components/dashboard/admin-dashboard";
+import { Suspense } from "react";
+import ClientsView from "@/components/admin/clients-view";
 
-export const metadata = {
-  title: "NextuneLK - Clients",
-  description: "Manage inbound clients and tunnels",
-};
+export const metadata = { title: "Clients | NextuneLK admin" };
 
 export default function ClientsPage() {
-  return <AdminDashboard />;
+  return (
+    <Suspense>
+      <ClientsView />
+    </Suspense>
+  );
 }

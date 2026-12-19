@@ -1,323 +1,211 @@
-"use client";
-
-import { useParams, notFound } from "next/navigation";
-import { setupData } from "@/data/setup-guides";
-import Navigation from "@/components/header";
-import { motion, AnimatePresence } from "framer-motion";
-import Image from "next/image";
+import type React from "react";
+import type { Metadata } from "next";
 import Link from "next/link";
-import {
-  ChevronRight,
-  CheckCircle2,
-  AlertCircle,
-  HelpCircle,
-  Download,
-  ExternalLink,
-  ArrowRight,
-  Info,
-  Plus,
-  Minus
-} from "lucide-react";
-import Footer from "@/components/footer";
-import { useState, useEffect } from "react";
+import { notFound } from "next/navigation";
+import { Check, ChevronDown } from "lucide-react";
+import SiteShell, { PillLink } from "@/components/landing/site-shell";
+import { GuidesUnavailable } from "@/components/landing/device-list";
+import { AppLogo, Breadcrumbs, CommandLine, RecommendedTag } from "@/components/setup/parts";
+import { findGuide, type GuideStep } from "@/lib/guides";
+import { getGuides } from "@/lib/guides-server";
+import { helpLine, PUBLIC_PAGES_ENABLED } from "@/lib/site";
 
-const Accordion = ({ title, children, isOpen, onClick }: { title: string, children: React.ReactNode, isOpen: boolean, onClick: () => void }) => {
+type Props = { params: Promise<{ os: string; app: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const { os, app: appSlug } = await params;
+  const guides = await getGuides();
+  const { device, app } = guides ? findGuide(guides, os, appSlug) : { device: undefined, app: undefined };
+  return {
+    title: device && app ? `${app.name} on ${device.name} | NextuneLK setup` : "Set up NextuneLK",
+    description: app?.summary,
+  };
+}
+
+// One part of the guide (install, connect, check) with its numbered steps.
+function Part({ n, of, title, steps, start = 1, children }: { n: number; of: number; title: string; steps?: GuideStep[]; start?: number; children?: React.ReactNode }) {
   return (
-    <div className="border-b border-slate-100 dark:border-white/5 last:border-0 overflow-hidden">
-      <button
-        onClick={onClick}
-        className="w-full py-6 flex items-center justify-between text-left group transition-all"
-      >
-        <span className={`text-lg font-bold transition-colors ${isOpen ? "text-orange-500" : "dark:text-white text-slate-900 group-hover:text-orange-500"}`}>
-          {title}
-        </span>
-        <div className={`shrink-0 w-8 h-8 rounded-full border flex items-center justify-center transition-all duration-300 ${isOpen ? "bg-orange-500 border-orange-500 text-white rotate-180" : "border-slate-200 dark:border-white/10 text-slate-400"}`}>
-          {isOpen ? <Minus size={16} /> : <Plus size={16} />}
-        </div>
-      </button>
-      <AnimatePresence initial={false}>
-        {isOpen && (
-          <motion.div
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.3, ease: [0.04, 0.62, 0.23, 0.98] }}
-          >
-            <div className="pb-8 text-slate-500 dark:text-slate-400 leading-relaxed text-sm">
-              {children}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+    <section aria-labelledby={`part-${n}`} className="rounded-3xl bg-white p-6 sm:p-9">
+      <p className="font-bold text-sea-deep">
+        Part {n} of {of}
+      </p>
+      <h2 id={`part-${n}`} className="mt-1 text-[clamp(28px,3vw,38px)] leading-tight font-bold tracking-[-0.03em]">
+        {title}
+      </h2>
+      {steps && steps.length > 0 && (
+        <ol start={start} className="mt-6 grid grid-cols-[minmax(0,1fr)] gap-6">
+          {steps.map((step, i) => (
+            <li key={i} className="flex gap-4">
+              <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-ink text-[19px] font-bold text-white">
+                {start + i}
+              </span>
+              <div className="min-w-0 flex-1 pt-1.5">
+                <h3 className="text-[22px] leading-tight font-bold">{step.title}</h3>
+                <p className="mt-1.5 max-w-[620px] text-[18px] whitespace-pre-line">{step.body}</p>
+                {step.command && <CommandLine command={step.command} />}
+                {step.image && (
+                  // Screenshots come from the admin (uploads or other sites), so a plain img.
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={step.image}
+                    alt={`Screenshot: ${step.title}`}
+                    loading="lazy"
+                    className="mt-4 max-h-[480px] w-auto max-w-full rounded-2xl border-2 border-foam object-contain"
+                  />
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      {children}
+    </section>
+  );
+}
+
+// What you need in hand: shown at the top on phones, in the side column on wide screens.
+function BeforeYouStart({ className }: { className: string }) {
+  return (
+    <div className={`rounded-3xl bg-ink p-6 text-white ${className}`}>
+      <h2 className="text-[24px] leading-tight font-bold">Before you start</h2>
+      <ul className="mt-3 grid gap-2.5 text-[18px]">
+        <li className="flex gap-2.5">
+          <Check aria-hidden="true" size={20} className="mt-1 shrink-0 text-sea" />
+          <span>
+            A NextuneLK plan.
+            {PUBLIC_PAGES_ENABLED && (
+              <>
+                {" "}
+                <Link href="/#plans" className="font-bold underline underline-offset-4">
+                  See plans
+                </Link>
+              </>
+            )}
+          </span>
+        </li>
+        <li className="flex gap-2.5">
+          <Check aria-hidden="true" size={20} className="mt-1 shrink-0 text-sea" />
+          <span>Your NextuneLK link, from the message we sent you.</span>
+        </li>
+      </ul>
     </div>
   );
-};
+}
 
-export default function GuidePage() {
-  const params = useParams();
-  const osId = params.os as string;
-  const appId = params.app as string;
-
-  const os = setupData.find((o) => o.id === osId);
-  const app = os?.apps.find((a) => a.id === appId);
-
-  const [activeSection, setActiveSection] = useState("overview");
-  const [openTrouble, setOpenTrouble] = useState<number | null>(null);
-  const [openFaq, setOpenFaq] = useState<number | null>(null);
-
-  useEffect(() => {
-    const handleScroll = () => {
-      const sections = ["overview", "installation", "configuration", "troubleshooting", "faq"];
-      const scrollPosition = window.scrollY + 250;
-
-      for (const section of sections) {
-        const element = document.getElementById(section);
-        if (element) {
-          const offsetTop = element.offsetTop;
-          const offsetHeight = element.offsetHeight;
-          if (scrollPosition >= offsetTop && scrollPosition < offsetTop + offsetHeight) {
-            setActiveSection(section);
-            break;
-          }
-        }
-      }
-    };
-
-    window.addEventListener("scroll", handleScroll);
-    return () => window.removeEventListener("scroll", handleScroll);
-  }, []);
-
-  if (!os || !app) {
-    notFound();
+export default async function GuidePage({ params }: Props) {
+  const guides = await getGuides();
+  if (!guides) {
+    return (
+      <SiteShell>
+        <div className="site-container pt-6 pb-20">
+          <GuidesUnavailable />
+        </div>
+      </SiteShell>
+    );
   }
 
-  const navSections = [
-    { id: "overview", label: "Overview", icon: Info },
-    { id: "installation", label: "Installation", icon: Download },
-    { id: "configuration", label: "Configuration", icon: CheckCircle2 },
-    { id: "troubleshooting", label: "Troubleshooting", icon: AlertCircle },
-    { id: "faq", label: "FAQ", icon: HelpCircle },
-  ];
+  const { os, app: appSlug } = await params;
+  const { device, app } = findGuide(guides, os, appSlug);
+  if (!device || !app) notFound();
+
+  const otherApps = device.apps.filter((a) => a.id !== app.id);
+  const problems = [...app.problems, ...guides.problems];
+  const hasInstall = app.installSteps.length > 0 || !!app.note;
+  const parts = hasInstall ? 3 : 2;
 
   return (
-    <div className="min-h-screen bg-white dark:bg-[#0a0a0c] flex flex-col selection:bg-orange-500/30">
-      <Navigation />
+    <SiteShell>
+      <div className="site-container pt-6 pb-20">
+        <Breadcrumbs items={[{ label: "Setup", href: "/setup" }, { label: device.name, href: `/setup/${device.slug}` }, { label: app.name }]} />
 
-      <main className="flex-grow pt-32 pb-32 relative">
-        {/* bg accents */}
-        <div className="fixed top-0 right-0 w-[600px] h-[600px] bg-orange-500/[0.03] blur-[120px] rounded-full -mr-64 -mt-64 pointer-events-none z-0" />
-        <div className="fixed bottom-0 left-0 w-[500px] h-[500px] bg-amber-500/[0.02] blur-[100px] rounded-full -ml-48 -mb-48 pointer-events-none z-0" />
-
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 relative z-10">
-          {/* Header Area */}
-          <motion.div
-            initial={{ opacity: 0, y: -10 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="mb-16 border-b border-slate-100 dark:border-white/5 pb-16"
-          >
-            {/* Breadcrumbs */}
-            <div className="flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.2em] text-slate-400 mb-10">
-              <Link href="/setup" className="hover:text-orange-500 transition-colors">Setup</Link>
-              <ChevronRight size={10} className="text-slate-300" />
-              <Link href={`/setup/${osId}`} className="hover:text-orange-500 transition-colors">{os.name}</Link>
-              <ChevronRight size={10} className="text-slate-300" />
-              <span className="text-orange-500">{app.name}</span>
+        <header className="flex flex-wrap items-center gap-x-7 gap-y-5">
+          <AppLogo src={app.logo} name={app.name} size={84} />
+          <div className="min-w-0 flex-[1_1_420px]">
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-[clamp(34px,4.6vw,60px)] leading-none font-bold tracking-[-0.04em]">
+                {app.name} on {device.name}
+              </h1>
+              {app.recommended && <RecommendedTag />}
             </div>
-
-            <div className="flex items-start gap-8">
-              <div className="w-20 h-20 rounded-[2rem] bg-slate-50 dark:bg-white/5 border border-slate-100 dark:border-white/10 flex items-center justify-center p-4 shadow-sm shrink-0">
-                <Image src={app.logo} alt={app.name} width={48} height={48} className="object-contain" />
-              </div>
-              <div>
-                <h1 className="text-4xl md:text-5xl font-bold font-display dark:text-white mb-4 tracking-tighter">
-                  {app.name}
-                </h1>
-                <p className="text-slate-500 dark:text-slate-400 max-w-2xl text-base md:text-lg leading-relaxed font-medium">
-                  {app.description}
-                </p>
-              </div>
-            </div>
-          </motion.div>
-
-          <div className="flex flex-col lg:flex-row gap-20">
-            {/* Main Content Area */}
-            <div className="flex-grow lg:max-w-[700px] space-y-32">
-
-              {/* Overview Section */}
-              <section id="overview" className="scroll-mt-32">
-                <h2 className="text-2xl font-bold font-display dark:text-white mb-8 tracking-tight">Overview</h2>
-                <div className="prose prose-slate dark:prose-invert max-w-none">
-                  <p className="text-slate-500 dark:text-slate-400 leading-relaxed text-base font-normal">
-                    {app.overview}
-                  </p>
-                </div>
-              </section>
-
-              {/* Installation Section */}
-              <section id="installation" className="scroll-mt-32">
-                <h2 className="text-2xl font-bold font-display dark:text-white mb-10 tracking-tight">Installation</h2>
-                <div className="space-y-0">
-                  {app.installationSteps.map((step, idx) => (
-                    <div key={idx} className="relative group">
-                      {/* Connection Line */}
-                      {idx !== app.installationSteps.length - 1 && (
-                        <div className="absolute left-4 top-8 w-px h-full bg-slate-100 dark:bg-white/[0.03] z-0" />
-                      )}
-
-                      <div className="flex gap-8 relative z-10 pb-64 last:pb-12">
-                        <div className="flex-shrink-0 w-8 h-8 rounded-full bg-white dark:bg-[#0a0a0c] border-2 border-slate-200 dark:border-white/10 flex items-center justify-center text-[10px] font-black text-slate-400 group-hover:border-orange-500 group-hover:text-orange-500 transition-all duration-300">
-                          {idx + 1}
-                        </div>
-                        <div className="-mt-1">
-                          <h3 className="text-xl font-bold font-display dark:text-white mb-3 tracking-tight">{step.title}</h3>
-                          <p className="text-slate-500 dark:text-slate-400 text-base mb-8 leading-relaxed max-w-lg">
-                            {step.description}
-                          </p>
-                          {step.image && (
-                            <div className="rounded-[2.5rem] overflow-hidden border border-slate-100 dark:border-white/10 bg-slate-50 dark:bg-white/5 p-2 inline-block shadow-sm hover:shadow-md transition-shadow">
-                              <Image
-                                src={step.image}
-                                alt={step.title}
-                                width={540}
-                                height={320}
-                                className="rounded-[2rem] object-cover max-w-full h-auto"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              {/* Configuration Section */}
-              <section id="configuration" className="scroll-mt-32">
-                <h2 className="text-2xl font-bold font-display dark:text-white mb-10 tracking-tight">Configuration</h2>
-                <div className="space-y-0">
-                  {app.configurationSteps.map((step, idx) => (
-                    <div key={idx} className="relative group">
-                      {/* Connection Line */}
-                      {idx !== app.configurationSteps.length - 1 && (
-                        <div className="absolute left-4 top-8 w-px h-full bg-slate-100 dark:bg-white/[0.03] z-0" />
-                      )}
-
-                      <div className="flex gap-8 relative z-10 pb-64 last:pb-12">
-                        <div className="flex-shrink-0 w-8 h-8 rounded-full bg-white dark:bg-[#0a0a0c] border-2 border-slate-200 dark:border-white/10 flex items-center justify-center text-[10px] font-black text-slate-400 group-hover:border-orange-500 group-hover:text-orange-500 transition-all duration-300">
-                          {idx + 1}
-                        </div>
-                        <div className="-mt-1">
-                          <h3 className="text-xl font-bold font-display dark:text-white mb-3 tracking-tight">{step.title}</h3>
-                          <p className="text-slate-500 dark:text-slate-400 text-base mb-8 leading-relaxed max-w-lg">
-                            {step.description}
-                          </p>
-                          {step.image && (
-                            <div className="rounded-[2.5rem] overflow-hidden border border-slate-100 dark:border-white/10 bg-slate-50 dark:bg-white/5 p-2 inline-block shadow-sm hover:shadow-md transition-shadow">
-                              <Image
-                                src={step.image}
-                                alt={step.title}
-                                width={540}
-                                height={320}
-                                className="rounded-[2rem] object-cover max-w-full h-auto"
-                              />
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </section>
-
-              {/* Troubleshooting Section */}
-              {app.troubleshooting.length > 0 && (
-                <section id="troubleshooting" className="scroll-mt-32">
-                  <h2 className="text-2xl font-bold font-display dark:text-white mb-10 tracking-tight">Troubleshooting</h2>
-                  <div className="bg-slate-50 dark:bg-white/[0.02] border border-slate-100 dark:border-white/10 rounded-[2.5rem] px-10">
-                    {app.troubleshooting.map((item, idx) => (
-                      <Accordion
-                        key={idx}
-                        title={item.problem}
-                        isOpen={openTrouble === idx}
-                        onClick={() => setOpenTrouble(openTrouble === idx ? null : idx)}
-                      >
-                        {item.solution}
-                      </Accordion>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {/* FAQ Section */}
-              {app.faq.length > 0 && (
-                <section id="faq" className="scroll-mt-32">
-                  <h2 className="text-2xl font-bold font-display dark:text-white mb-10 tracking-tight">Common Questions</h2>
-                  <div className="bg-slate-50 dark:bg-white/[0.02] border border-slate-100 dark:border-white/10 rounded-[2.5rem] px-10">
-                    {app.faq.map((item, idx) => (
-                      <Accordion
-                        key={idx}
-                        title={item.question}
-                        isOpen={openFaq === idx}
-                        onClick={() => setOpenFaq(openFaq === idx ? null : idx)}
-                      >
-                        {item.answer}
-                      </Accordion>
-                    ))}
-                  </div>
-                </section>
-              )}
-            </div>
-
-            {/* Sticky Sidebar */}
-            <aside className="hidden lg:block w-64 shrink-0">
-              <div className="sticky top-32 space-y-12">
-                {/* Progress Navigation */}
-                <div>
-                  <h3 className="text-xs font-bold uppercase tracking-[0.2em] text-slate-400 mb-6 px-4">Contents</h3>
-                  <nav className="space-y-1">
-                    {navSections.map((section) => {
-                      const Icon = section.icon;
-                      const isActive = activeSection === section.id;
-                      return (
-                        <Link
-                          key={section.id}
-                          href={`#${section.id}`}
-                          className={`flex items-center gap-3 px-4 py-3 rounded-2xl text-sm font-medium transition-all duration-300 ${isActive
-                            ? "bg-orange-500 text-white shadow-xl shadow-orange-500/20"
-                            : "text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-50 dark:hover:bg-white/5"
-                            }`}
-                        >
-                          <Icon size={14} className={isActive ? "text-white" : "text-slate-300"} />
-                          <span>{section.label}</span>
-                        </Link>
-                      );
-                    })}
-                  </nav>
-                </div>
-
-                {/* Usage Quick-Link Card */}
-                <div className="p-8 rounded-[2.5rem] bg-[#0f0f12] dark:bg-white/5 border border-white/5 text-white shadow-2xl group overflow-hidden relative">
-                  <div className="absolute top-0 right-0 p-4 opacity-5 group-hover:scale-110 group-hover:rotate-12 transition-all duration-700">
-                    <ExternalLink size={80} />
-                  </div>
-                  <h4 className="text-lg font-bold mb-3 relative z-10">Check Usage</h4>
-                  <p className="text-white/40 text-[12px] leading-relaxed mb-8 relative z-10">
-                    Once setup is complete, monitor your bandwidth in real-time.
-                  </p>
-                  <Link
-                    href="/usage"
-                    className="flex items-center justify-between bg-orange-500 hover:bg-orange-600 p-4 rounded-2xl transition-all group/link"
-                  >
-                    <span className="text-[13px] font-bold">Go to Dashboard</span>
-                    <ArrowRight size={16} className="group-hover/link:translate-x-1 transition-transform" />
-                  </Link>
-                </div>
-              </div>
-            </aside>
+            <p className="mt-3 max-w-[680px] text-[20px]">{app.summary}</p>
           </div>
+        </header>
+
+        {app.downloads.length > 0 && (
+          <div className="mt-6 flex flex-wrap gap-2.5">
+            {app.downloads.map((d, i) => (
+              <PillLink key={`${d.url}-${i}`} href={d.url} external variant={i === 0 ? "coral" : "white"}>
+                {d.label}
+              </PillLink>
+            ))}
+          </div>
+        )}
+
+        <div className="mt-10 flex flex-col gap-6 lg:flex-row lg:items-start">
+          <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-5">
+            <BeforeYouStart className="lg:hidden" />
+            {hasInstall && (
+              <Part n={1} of={parts} title={`Install ${app.name}`} steps={app.installSteps}>
+                {app.note && <p className="mt-6 rounded-2xl bg-foam px-5 py-4 text-[18px] font-semibold whitespace-pre-line">{app.note}</p>}
+              </Part>
+            )}
+            <Part n={parts - 1} of={parts} title="Add your link and connect" steps={app.connectSteps} start={app.installSteps.length + 1} />
+            <Part n={parts} of={parts} title="Check it works">
+              <p className="mt-4 max-w-[620px] text-[18px]">
+                Open Check usage and enter your username. While you&apos;re connected it says you&apos;re online, and you can watch your
+                data there all month.
+              </p>
+              <PillLink href="/usage" variant="ink" className="mt-5">
+                Check usage
+              </PillLink>
+            </Part>
+
+            {problems.length > 0 && (
+              <section aria-labelledby="problems" className="rounded-3xl bg-sand p-6 sm:p-9">
+                <h2 id="problems" className="text-[clamp(28px,3vw,38px)] leading-tight font-bold tracking-[-0.03em]">
+                  If something goes wrong
+                </h2>
+                <div className="mt-4 border-t-[3px] border-ink">
+                  {problems.map((t, i) => (
+                    <details key={i} className="group border-b-[3px] border-ink">
+                      <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-4 py-3 text-[20px] font-bold [&::-webkit-details-marker]:hidden">
+                        {t.problem}
+                        <ChevronDown aria-hidden="true" size={22} className="shrink-0 transition-transform group-open:rotate-180" />
+                      </summary>
+                      <p className="max-w-[680px] pb-5 text-[18px] whitespace-pre-line">{t.solution}</p>
+                    </details>
+                  ))}
+                </div>
+              </section>
+            )}
+          </div>
+
+          <aside className="grid min-w-0 gap-5 lg:sticky lg:top-6 lg:w-[340px] lg:shrink-0">
+            <BeforeYouStart className="hidden lg:block" />
+
+            {otherApps.length > 0 && (
+              <div className="rounded-3xl bg-white p-6">
+                <h2 className="text-[22px] leading-tight font-bold">Other apps for {device.name}</h2>
+                <ul className="mt-3 grid gap-1">
+                  {otherApps.map((a) => (
+                    <li key={a.id}>
+                      <Link href={`/setup/${device.slug}/${a.slug}`} className="flex items-center gap-3 rounded-2xl p-2 hover:bg-foam">
+                        <AppLogo src={a.logo} name={a.name} size={44} />
+                        <span className="font-bold">{a.name}</span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="rounded-3xl bg-white p-6">
+              <h2 className="text-[22px] leading-tight font-bold">Still stuck?</h2>
+              <p className="mt-1.5 text-[18px]">{helpLine} A screenshot of the problem helps.</p>
+            </div>
+          </aside>
         </div>
-      </main>
-      <Footer />
-    </div>
+      </div>
+    </SiteShell>
   );
 }

@@ -1,42 +1,33 @@
-# build stage
-FROM node:20-alpine AS builder
+# syntax=docker/dockerfile:1
 
-WORKDIR /app
+FROM golang:1.27-alpine AS build
+WORKDIR /src
 
-# install dependencies specifically for building
-COPY package*.json ./
-COPY prisma ./prisma/
+COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
-# install dependencies including devDependencies for 'tsc'
-RUN npm ci --legacy-peer-deps
-
-# copy source code
 COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/app .
 
-# set dummy DATABASE_URL for build
-ENV DATABASE_URL="postgresql://postgres:password@localhost:5432/nextunelk"
-
-# generate prisma client
-RUN npx prisma generate
-
-# build the ts app
-RUN npm run build
-
-# production stage
-FROM node:20-alpine AS runner
-
+FROM alpine:3.22
+RUN apk add --no-cache ca-certificates tzdata \
+    && adduser -D -H -u 10001 nextune
 WORKDIR /app
 
-ENV NODE_ENV=production
+COPY --from=build /out/app ./app
+COPY --chown=nextune storage ./storage
 
-# copy necessary files from builder
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/package*.json ./
-COPY --from=builder /app/prisma ./prisma
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/prisma.config.ts ./
-COPY --from=builder /app/src/scripts ./src/scripts
+ENV APP_ENV=production \
+    SERVER_HOST=0.0.0.0 \
+    SERVER_PORT=8001 \
+    LOG_CHANNEL=stderr
 
+USER nextune
 EXPOSE 8001
 
-CMD ["npm", "start"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=20s CMD wget -qO- "http://127.0.0.1:${SERVER_PORT}/up" >/dev/null || exit 1
+
+# Migrate (the first run also converts the old Prisma schema), make the first
+# admin if there is none, then serve.
+CMD ["sh", "-c", "./app migrate --force && ./app admin:create && exec ./app serve"]

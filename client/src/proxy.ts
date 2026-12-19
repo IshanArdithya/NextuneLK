@@ -1,51 +1,26 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { PUBLIC_PAGES_ENABLED } from "@/lib/site";
 
-const blockedRoutes = ["/", "/setup"];
-
+// Hides the admin area behind its secret path and, while the public pages
+// are off, sends every other page to /usage. Who is signed in is checked by
+// the dashboard against the API, which enforces it on every request anyway.
 export function proxy(request: NextRequest) {
-  const { pathname } = request.nextUrl;
-
-  if (blockedRoutes.includes(pathname)) {
-    return NextResponse.redirect(new URL("/usage", request.url));
-  }
-
   const secretPath = process.env.NEXT_PUBLIC_ADMIN_URI_PATH || "admin";
-  const pathSegments = pathname.split("/").filter(Boolean);
-  const firstSegment = pathSegments[0];
+  const [first, second] = request.nextUrl.pathname.split("/").filter(Boolean);
 
-  // block fake admin paths
-  if (firstSegment && firstSegment !== secretPath && firstSegment !== "usage") {
-    if (pathSegments[1] === "admin") {
-      return NextResponse.redirect(new URL("/usage", request.url));
-    }
+  if (first === secretPath || first === "usage") {
+    return NextResponse.next();
   }
 
-  // secret uri protection
-  if (pathname.startsWith(`/${secretPath}/admin`)) {
-    const sessionToken = request.cookies.get("better-auth.session_token") || 
-                         request.cookies.get("__Secure-better-auth.session_token");
-
-    // login redirect
-    if (pathname === `/${secretPath}/admin/login` || pathname === `/${secretPath}/login`) {
-      // already authed
-      if (sessionToken) {
-        return NextResponse.redirect(new URL(`/${secretPath}/admin`, request.url));
-      }
-      return NextResponse.next();
-    }
-
-    // protect admin pages
-    if (!sessionToken) {
-      const url = request.nextUrl.clone();
-      url.pathname = `/${secretPath}/admin/login`;
-      return NextResponse.redirect(url);
-    }
+  if (!PUBLIC_PAGES_ENABLED || second === "admin") {
+    return NextResponse.redirect(new URL("/usage", request.url));
   }
 
   return NextResponse.next();
 }
 
 export const config = {
-  matcher: ["/", "/setup", "/:path*"],
+  // Skip the API, Next's assets and files from public/ (anything with a dot).
+  matcher: ["/((?!api/|_next/|.*\\..*).*)"],
 };

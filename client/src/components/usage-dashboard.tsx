@@ -1,11 +1,16 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { Suspense, useState, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Search, Clock, Loader, Infinity } from "lucide-react";
-import { useToast } from "@/hooks/use-toast";
+import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { isAxiosError } from "axios";
 import api from "@/lib/api";
-import { usageContent } from "@/constants/usage";
+import { checkConnection, RETEST_AFTER_S, STALE_AFTER_MS, USUAL_PING, type Quality } from "@/lib/connection-check";
+import { Boat, WaveEdge } from "@/components/landing/sea-art";
+import { helpLine } from "@/lib/site";
+
+// ─── Types ───────────────────────────────────────────────────────────────────
 
 type UserStatus =
   | "Active"
@@ -27,372 +32,362 @@ interface DashboardData {
   expiry_pending_duration: string | null;
   server_status: "Online" | "Issues Detected" | "Offline" | "Maintenance";
   last_checked: string;
+  is_online: boolean;
+  last_online: number | null;
 }
 
 interface ErrorModal {
-  type: "not_found" | "server_error" | "rate_limit" | null;
+  type: "not_found" | "link_not_found" | "server_error" | "rate_limit" | null;
   visible: boolean;
 }
 
+// How the page remembers someone between visits: their private link's code
+// (from /usage?u=<code>), or the username they typed.
+const LINK_KEY = "nextune_usage_link";
+const NAME_KEY = "nextune_username";
+
+type Lookup = { key: string; viaLink: boolean };
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
 const formatLastChecked = (secondsAgo: number): string => {
   if (secondsAgo < 60) return "just now";
-  const minutesAgo = Math.floor(secondsAgo / 60);
-  if (minutesAgo === 1) return "1 minute ago";
-  if (minutesAgo < 60) return `${minutesAgo} minutes ago`;
-  const hoursAgo = Math.floor(minutesAgo / 60);
-  if (hoursAgo === 1) return "1 hour ago";
-  return `${hoursAgo} hours ago`;
+  const m = Math.floor(secondsAgo / 60);
+  if (m === 1) return "1 min ago";
+  if (m < 60) return `${m} min ago`;
+  const h = Math.floor(m / 60);
+  if (h === 1) return "1 hr ago";
+  return `${h} hrs ago`;
 };
 
-const getServerStatusStyles = (
-  status: "Online" | "Issues Detected" | "Offline" | "Maintenance"
-) => {
-  switch (status) {
-    case "Online":
-      return {
-        bg: "bg-green-500/10",
-        text: "text-green-700",
-        dotColor: "bg-green-500",
-        animationType: "pulse",
-      };
-    case "Issues Detected":
-      return {
-        bg: "bg-amber-500/10",
-        text: "text-amber-700",
-        dotColor: "bg-amber-500",
-        animationType: "flicker",
-      };
-    case "Offline":
-      return {
-        bg: "bg-red-500/10",
-        text: "text-red-700",
-        dotColor: "bg-red-500",
-        animationType: "double-blink",
-      };
-    case "Maintenance":
-      return {
-        bg: "bg-gray-500/10",
-        text: "text-gray-700",
-        dotColor: "bg-gray-500",
-        animationType: "fade",
-      };
-    default:
-      return {
-        bg: "bg-green-500/10",
-        text: "text-green-700",
-        dotColor: "bg-green-500",
-        animationType: "pulse",
-      };
+const formatLastOnline = (timestamp: number | null): string => {
+  if (!timestamp || timestamp <= 0) return "Never";
+  const now = Date.now();
+  const diff = now - timestamp;
+  if (diff < 60_000) return "just now";
+  const m = Math.floor(diff / 60_000);
+  if (m < 60) return `${m} min ago`;
+  const h = Math.floor(diff / 3_600_000);
+  if (h < 24) return `${h} hr${h > 1 ? "s" : ""} ago`;
+  const d = Math.floor(diff / 86_400_000);
+  if (d < 30) return `${d} day${d > 1 ? "s" : ""} ago`;
+  return new Date(timestamp).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+};
+
+// Plain-language account status, shown only when something is wrong.
+const statusNote = (status: string): string | null => {
+  if (status === "Active") return null;
+  if (status === "Disabled") return "This account is turned off. Message us to turn it back on.";
+  return "This plan is not active right now: it has ended or run out of data.";
+};
+
+const serverDot: Record<string, string> = {
+  Online: "bg-[#14845f]",
+  "Issues Detected": "bg-[#d48a00]",
+  Offline: "bg-coral",
+};
+
+const gb = (v: number) => `${Number(v.toFixed(1))} GB`;
+
+const fullDate = (value: string) =>
+  new Date(value).toLocaleString("en-GB", { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
+
+// Where the used data went: one bar split into downloads and uploads, with
+// the amounts in a legend so nothing depends on telling the colours apart.
+function DataBreakdown({ download, upload }: { download: number; upload: number }) {
+  const sum = download + upload;
+  const parts = [
+    { key: "down", label: "Downloaded", value: download, swatch: "bg-sea-deep" },
+    { key: "up", label: "Uploaded", value: upload, swatch: "bg-sand" },
+  ];
+  const share = (v: number) => (sum > 0 ? Math.round((v / sum) * 100) : 0);
+
+  return (
+    <section aria-labelledby="breakdown-title" className="mt-8 border-t-2 border-rule pt-6">
+      <h2 id="breakdown-title" className="text-[19px] font-bold">
+        {sum > 0 ? `Where your ${gb(sum)} went` : "Nothing used yet"}
+      </h2>
+      {sum > 0 && (
+        <>
+          <div className="mt-4 flex h-3.5 gap-0.5" aria-hidden="true">
+            {parts
+              .filter((p) => p.value > 0)
+              .map((p) => (
+                <div
+                  key={p.key}
+                  title={`${p.label}: ${gb(p.value)} (${share(p.value)}%)`}
+                  className={`${p.swatch} h-full min-w-1 rounded-[4px]`}
+                  style={{ flexGrow: p.value, flexBasis: 0 }}
+                />
+              ))}
+          </div>
+          <dl className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-x-8 gap-y-4">
+            {parts.map((p) => (
+              <div key={p.key} className="flex gap-3">
+                <span className={`mt-1.5 h-3 w-3 shrink-0 rounded-[3px] ${p.swatch}`} aria-hidden="true" />
+                <div>
+                  <dt className="text-[15px] text-ink/70">{p.label}</dt>
+                  <dd className="text-[24px] leading-tight font-bold tracking-[-0.02em]">
+                    {gb(p.value)} <span className="text-[16px] font-semibold text-ink/70">{share(p.value)}%</span>
+                  </dd>
+                </div>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
+    </section>
+  );
+}
+
+// The server tile: the panel's own status first, then how the visitor's
+// connection to the server measured from their browser.
+// Seconds until the given time, ticking once a second while it's ahead.
+function useSecondsUntil(at: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (at <= Date.now()) return;
+    const t = setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() >= at) clearInterval(t);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [at]);
+  return Math.max(0, Math.ceil((at - now) / 1000));
+}
+
+function ConnectionTile({
+  serverStatus,
+  quality,
+  testing,
+  limited,
+  nextTestAt,
+  onRetest,
+}: {
+  serverStatus: DashboardData["server_status"];
+  quality: Quality | null;
+  testing: boolean;
+  limited: boolean;
+  nextTestAt: number;
+  onRetest: () => void;
+}) {
+  const wait = useSecondsUntil(nextTestAt);
+  const serverDown = serverStatus !== "Online";
+  const amber = "bg-[#d48a00]";
+  const red = "bg-coral";
+  const green = "bg-[#14845f]";
+
+  let dot = serverDot[serverStatus] ?? "bg-ink/30";
+  let title = serverDown ? serverStatus : "Running";
+  let detail = serverDown ? "We're on it. Try again soon." : "No problems right now";
+  let hint: string | null = null;
+
+  if (!serverDown && testing && !quality) {
+    detail = "Testing your connection...";
+  } else if (!serverDown && limited && !testing) {
+    detail = "Too many tests from your connection. The server is fine; try again in a minute.";
+  } else if (!serverDown && quality) {
+    const q = quality;
+    const usual = `usually ${USUAL_PING}`;
+    if (q.verdict === "good") {
+      dot = green;
+      detail = `No problems right now. Ping ${q.ping} ms.`;
+    } else {
+      hint = "This can also be your Wi-Fi or mobile network. Test again in a few minutes.";
+      if (q.verdict === "slower") {
+        dot = amber; title = "A bit slow";
+        detail = `Ping ${q.ping} ms, ${usual}. Pages may take a little longer.`;
+      } else if (q.verdict === "slow") {
+        dot = red; title = "Slow right now";
+        detail = `Ping ${q.ping} ms, ${usual}. Browsing and video will feel slow.`;
+      } else if (q.verdict === "unstable") {
+        dot = amber; title = "Unstable";
+        detail = q.lost > 0
+          ? `${q.lost} of ${q.sent} checks didn't come back, and ping jumps between ${q.low} and ${q.high} ms. Calls may stutter.`
+          : `Ping jumps between ${q.low} and ${q.high} ms. Calls and games may stutter.`;
+      } else {
+        dot = red; title = "Losing data";
+        detail = q.ping === null
+          ? "None of our checks came back. You may be offline."
+          : `${q.lost} of ${q.sent} checks didn't come back. Expect drops and buffering.`;
+      }
+    }
   }
-};
-
-const ServerStatusIndicator = ({ status }: { status: string }) => {
-  const styles = getServerStatusStyles(
-    status as "Online" | "Issues Detected" | "Offline" | "Maintenance"
-  );
-
-  const dotAnimationVariants = {
-    pulse: {
-      scale: [1, 1.3, 1],
-      transition: {
-        duration: 0.6,
-        repeat: Number.POSITIVE_INFINITY,
-        repeatDelay: 3,
-        ease: "easeInOut" as const,
-      },
-    },
-    flicker: {
-      opacity: [1, 0.4, 1],
-      backgroundColor: [
-        "rgb(251, 146, 60)",
-        "rgb(217, 119, 6)",
-        "rgb(251, 146, 60)",
-      ],
-      transition: {
-        duration: 0.5,
-        repeat: Number.POSITIVE_INFINITY,
-        repeatDelay: 3,
-        ease: "easeInOut" as const,
-      },
-    },
-    "double-blink": {
-      scale: [1, 0.8, 1, 0.8, 1],
-      opacity: [1, 0.3, 1, 0.3, 1],
-      transition: {
-        duration: 0.6,
-        repeat: Number.POSITIVE_INFINITY,
-        repeatDelay: 4,
-        ease: "easeInOut" as const,
-      },
-    },
-    fade: {
-      opacity: [1, 0.3, 1],
-      transition: {
-        duration: 2,
-        repeat: Number.POSITIVE_INFINITY,
-        repeatDelay: 2,
-        ease: "easeInOut" as const,
-      },
-    },
-  };
 
   return (
-    <div
-      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full ${styles.bg}`}
-    >
-      <motion.div
-        className={`w-2.5 h-2.5 rounded-full ${styles.dotColor}`}
-        animate={
-          dotAnimationVariants[
-          styles.animationType as keyof typeof dotAnimationVariants
-          ]
-        }
-      />
-      <span className={`${styles.text} text-sm font-medium`}>{status}</span>
+    <div className="rounded-2xl bg-foam p-5" aria-live="polite">
+      <dt className="text-[15px] text-ink/70">Server</dt>
+      <dd className="mt-1 flex items-center gap-2 text-[22px] leading-tight font-bold">
+        {testing && !serverDown ? (
+          <Loader2 size={16} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        ) : (
+          <span className="flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
+            <span className={`h-2.5 w-2.5 rounded-full ${dot}`} />
+          </span>
+        )}
+        {title}
+      </dd>
+      <dd className="mt-1 text-[15px]">{detail}</dd>
+      {hint && <dd className="mt-2 text-[15px] text-ink/70">{hint}</dd>}
+      {!serverDown && (quality || limited) && (
+        <dd className="mt-3">
+          <button
+            type="button"
+            onClick={onRetest}
+            disabled={testing || wait > 0}
+            className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-ink-deep underline underline-offset-4 hover:text-sea-deep focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-coral disabled:cursor-not-allowed disabled:text-ink/70 disabled:no-underline"
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            {testing ? "Testing..." : wait > 0 ? `Test again in ${wait}s` : "Test again"}
+          </button>
+        </dd>
+      )}
     </div>
   );
-};
+}
 
-const LockedPlaceholder = ({ isLoading }: { isLoading: boolean }) => {
-  const pulseVariants = {
-    animate: isLoading
-      ? {
-        opacity: [0.6, 1, 0.6],
-        boxShadow: [
-          "0 0 0 0 rgba(249, 115, 22, 0.1)",
-          "0 4px 6px -1px rgba(249, 115, 22, 0.15)",
-          "0 0 0 0 rgba(249, 115, 22, 0.1)",
-        ],
-      }
-      : {
-        opacity: 0.6,
-      },
-    transition: isLoading
-      ? {
-        duration: 1.2,
-        repeat: Number.POSITIVE_INFINITY,
-        ease: "easeInOut" as const,
-      }
-      : {
-        duration: 0,
-      },
-  };
+// ─── Main Component ──────────────────────────────────────────────────────────
 
-  return (
-    <div className="flex flex-col gap-8">
-
-
-      {/* placeholder cards grid */}
-      <motion.div
-        className="grid md:grid-cols-2 gap-8 items-end"
-        variants={{
-          animate: { transition: { staggerChildren: 0.1 } },
-        }}
-        initial="initial"
-        animate="animate"
-      >
-        {/* left col: circular progress + connection insights */}
-        <motion.div
-          variants={{
-            initial: { opacity: 0, scale: 0.95 },
-            animate: { opacity: 1, scale: 1 },
-          }}
-          transition={{ duration: 0.4 }}
-          className="flex flex-col items-center justify-start"
-        >
-          {/* circular progress meter skeleton */}
-          <motion.div
-            variants={pulseVariants}
-            animate="animate"
-            className="relative w-64 h-64 rounded-full bg-gray-200 dark:bg-gray-800"
-          >
-            <svg
-              className="w-full h-full transform -rotate-90"
-              viewBox="0 0 200 200"
-            >
-              <circle
-                cx="100"
-                cy="100"
-                r="90"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="8"
-                className="text-gray-300 dark:text-gray-700"
-              />
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <p className="text-sm text-foreground/40 text-center italic">
-                {usageContent.placeholder}
-              </p>
-            </div>
-          </motion.div>
-
-          {/* connection insights skeleton */}
-          <motion.div
-            variants={pulseVariants}
-            animate="animate"
-            className="w-full mt-8 p-6 rounded-2xl bg-gray-200 dark:bg-gray-800"
-          >
-            <div className="h-4 bg-gray-300 dark:bg-gray-700 rounded mb-4 w-1/3"></div>
-            <div className="space-y-4">
-              <div className="h-8 bg-gray-300 dark:bg-gray-700 rounded w-2/3"></div>
-              <div className="h-8 bg-gray-300 dark:bg-gray-700 rounded w-2/3"></div>
-            </div>
-          </motion.div>
-        </motion.div>
-
-        {/* right col: acc details & data breakdown */}
-        <motion.div
-          variants={{
-            initial: { opacity: 0, x: 20 },
-            animate: { opacity: 1, x: 0 },
-          }}
-          transition={{ duration: 0.4 }}
-          className="flex flex-col space-y-6"
-        >
-          {/* acc name card skeleton */}
-          <motion.div
-            variants={pulseVariants}
-            animate="animate"
-            className="p-6 rounded-2xl bg-gray-200 dark:bg-gray-800 h-24"
-          >
-            <div className="h-3 bg-gray-300 dark:bg-gray-700 rounded mb-3 w-1/4"></div>
-            <div className="h-6 bg-gray-300 dark:bg-gray-700 rounded w-1/2"></div>
-          </motion.div>
-
-          {/* plan exp card skeleton */}
-          <motion.div
-            variants={pulseVariants}
-            animate="animate"
-            className="p-6 rounded-2xl bg-gray-200 dark:bg-gray-800 h-24"
-          >
-            <div className="h-3 bg-gray-300 dark:bg-gray-700 rounded mb-3 w-1/4"></div>
-            <div className="h-6 bg-gray-300 dark:bg-gray-700 rounded w-1/2"></div>
-          </motion.div>
-
-          {/* data breakdown card skeleton */}
-          <motion.div
-            variants={pulseVariants}
-            animate="animate"
-            className="p-6 rounded-2xl bg-gray-200 dark:bg-gray-800 flex-1"
-          >
-            <div className="h-4 bg-gray-300 dark:bg-gray-700 rounded mb-4 w-1/3"></div>
-            <div className="space-y-3">
-              <div className="h-2 bg-gray-300 dark:bg-gray-700 rounded w-full"></div>
-              <div className="h-3 bg-gray-300 dark:bg-gray-700 rounded w-2/3"></div>
-              <div className="h-3 bg-gray-300 dark:bg-gray-700 rounded w-2/3"></div>
-              <div className="h-3 bg-gray-300 dark:bg-gray-700 rounded w-2/3"></div>
-            </div>
-          </motion.div>
-        </motion.div>
-      </motion.div>
-    </div>
-  );
-};
-
-export default function UsageDashboard() {
+function UsageDashboardInner() {
   const [username, setUsername] = useState("");
-  const [inputFocused, setInputFocused] = useState(false);
   const [isSubmitted, setIsSubmitted] = useState(false);
   const [hasError, setHasError] = useState(false);
-  const [errorModal, setErrorModal] = useState<ErrorModal>({
-    type: null,
-    visible: false,
-  });
+  const [errorModal, setErrorModal] = useState<ErrorModal>({ type: null, visible: false });
   const [displayData, setDisplayData] = useState<DashboardData | null>(null);
   const [secondsSinceCheck, setSecondsSinceCheck] = useState(0);
   const [lastCheckedTime, setLastCheckedTime] = useState<number | null>(null);
-  const [serverStatus] = useState<
-    "Online" | "Issues Detected" | "Offline" | "Maintenance"
-  >("Online");
   const [displayedUsed, setDisplayedUsed] = useState(0);
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const [previousUsed, setPreviousUsed] = useState(0);
+  const [, setPreviousUsed] = useState(0);
   const [isAnimating, setIsAnimating] = useState(false);
   const [isLoadingCheck, setIsLoadingCheck] = useState(false);
-  const { toast } = useToast();
+  const searchParams = useSearchParams();
+  // The private link the numbers on screen came from. Its code never goes in
+  // the input: the input shows the name it belongs to, and Refresh reuses the link.
+  const [linkKey, setLinkKey] = useState<string | null>(null);
   const animationRef = useRef<NodeJS.Timeout | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const hasFetchedRef = useRef(false);
+  const [quality, setQuality] = useState<Quality | null>(null);
+  const [testing, setTesting] = useState(false);
+  // When the next test may start: after the cooldown, or when the server's
+  // limit lifts. limited says which.
+  const [nextTestAt, setNextTestAt] = useState(0);
+  const [limited, setLimited] = useState(false);
+  const testRef = useRef<AbortController | null>(null);
+  const testedAt = useRef(0);
+
+  const testConnection = async () => {
+    testRef.current?.abort();
+    const ctl = new AbortController();
+    testRef.current = ctl;
+    setTesting(true);
+    const result = await checkConnection(ctl.signal);
+    if (ctl.signal.aborted) return;
+    setTesting(false);
+    if (result && "limited" in result) {
+      setLimited(true);
+      setNextTestAt(Date.now() + result.limited * 1000);
+      return;
+    }
+    testedAt.current = Date.now();
+    setLimited(false);
+    setQuality(result);
+    setNextTestAt(Date.now() + RETEST_AFTER_S * 1000);
+  };
 
   useEffect(() => {
     if (!isSubmitted || !lastCheckedTime) return;
-
-    // Update immediately to avoid delay
-    setSecondsSinceCheck(Math.floor((Date.now() - lastCheckedTime) / 1000));
-
-    const updateInterval = setInterval(() => {
+    const interval = setInterval(() => {
       setSecondsSinceCheck(Math.floor((Date.now() - lastCheckedTime) / 1000));
     }, 1000);
-
-    return () => clearInterval(updateInterval);
+    return () => clearInterval(interval);
   }, [isSubmitted, lastCheckedTime]);
 
   useEffect(() => {
-    const storedUsername = localStorage.getItem("nextune_username");
-    if (storedUsername && !hasFetchedRef.current) {
-      hasFetchedRef.current = true;
-      setUsername(storedUsername);
-      checkUsage(storedUsername);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    return () => {
+      if (animationRef.current) clearInterval(animationRef.current);
+      testRef.current?.abort();
+    };
   }, []);
 
-
-
   const shakeInput = () => {
-    if (inputRef.current) {
-      inputRef.current.animate(
-        [
-          { transform: "translateX(0)" },
-          { transform: "translateX(-8px)" },
-          { transform: "translateX(8px)" },
-          { transform: "translateX(-4px)" },
-          { transform: "translateX(4px)" },
-          { transform: "translateX(0)" },
-        ],
-        {
-          duration: 400,
-          easing: "ease-in-out",
-        }
-      );
-    }
+    inputRef.current?.animate(
+      [
+        { transform: "translateX(0)" },
+        { transform: "translateX(-6px)" },
+        { transform: "translateX(6px)" },
+        { transform: "translateX(-3px)" },
+        { transform: "translateX(3px)" },
+        { transform: "translateX(0)" },
+      ],
+      { duration: 350, easing: "ease-in-out" }
+    );
   };
 
-  const checkUsage = async (inputUsername?: string, signal?: AbortSignal) => {
-    const targetUsername = inputUsername || username;
-
-    if (!targetUsername.trim()) {
-      setHasError(true);
-      shakeInput();
+  const animateCounter = (target: number) => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setDisplayedUsed(target);
       return;
     }
+    setIsAnimating(true);
+    const steps = 55;
+    const stepDuration = 1100 / steps;
+    let step = 0;
+    if (animationRef.current) clearInterval(animationRef.current);
+    animationRef.current = setInterval(() => {
+      step++;
+      const p = step / steps;
+      const ease = p < 0.5 ? 2 * p * p : -1 + (4 - 2 * p) * p;
+      setDisplayedUsed(parseFloat((target * ease).toFixed(1)));
+      if (step >= steps) {
+        setDisplayedUsed(target);
+        setPreviousUsed(target);
+        setIsAnimating(false);
+        if (animationRef.current) clearInterval(animationRef.current);
+      }
+    }, stepDuration);
+  };
+
+  // What a check looks up: the private link while the input still shows its
+  // name, otherwise whatever was typed.
+  const currentLookup = (): Lookup => {
+    const typed = username.trim();
+    if (linkKey && displayData && typed.toLowerCase() === displayData.username.toLowerCase()) {
+      return { key: linkKey, viaLink: true };
+    }
+    return { key: typed, viaLink: false };
+  };
+
+  const checkUsage = async ({ key, viaLink }: Lookup = currentLookup()) => {
+    // panel client names are case-sensitive, so send it as typed
+    const target = key.trim();
+    if (!target) { setHasError(true); shakeInput(); return; }
 
     setHasError(false);
     setIsLoadingCheck(true);
 
+    const notFound = () => {
+      setIsLoadingCheck(false);
+      if (viaLink) {
+        localStorage.removeItem(LINK_KEY);
+        setLinkKey(null);
+      }
+      setErrorModal({ type: viaLink ? "link_not_found" : "not_found", visible: true });
+    };
+
     try {
-      const res = await api.get(
-        `/external/getUsage/${encodeURIComponent(targetUsername.trim().toLowerCase())}`,
-        { signal }
-      );
-      const data = await res.data;
-      console.log(data);
+      const res = await api.get(`/external/getUsage/${encodeURIComponent(target)}`);
+      const data = res.data;
 
       if (!data.success || !data.user) {
-        setIsLoadingCheck(false);
-        setErrorModal({ type: "not_found", visible: true });
+        notFound();
         return;
       }
 
-      // res ok and user exists
       const apiUser = data.user;
-
       const isExpired = apiUser.expiry.remaining === "Expired";
       const isLimitExceeded =
         apiUser.quota.total !== null &&
         Number(apiUser.quota.totalUsed) >= Number(apiUser.quota.total);
-
       const derivedStatus = isExpired || isLimitExceeded ? "Inactive" : apiUser.status;
 
       const dashboardData: DashboardData = {
@@ -400,18 +395,25 @@ export default function UsageDashboard() {
         status: derivedStatus,
         download: Number(apiUser.quota.download),
         upload: Number(apiUser.quota.upload),
-        remaining:
-          apiUser.quota.total === null
-            ? null
-            : Number(apiUser.quota.total) - Number(apiUser.quota.totalUsed),
-        total:
-          apiUser.quota.total === null ? null : Number(apiUser.quota.total),
+        remaining: apiUser.quota.total === null ? null : Number(apiUser.quota.total) - Number(apiUser.quota.totalUsed),
+        total: apiUser.quota.total === null ? null : Number(apiUser.quota.total),
         used: Number(apiUser.quota.totalUsed),
-        expiry_date: apiUser.expiry.date,
+        expiry_date: apiUser.expiry.timestamp
+          ? new Date(apiUser.expiry.timestamp).toLocaleString("en-US", {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+              hour: "numeric",
+              minute: "numeric",
+              hour12: true,
+            })
+          : apiUser.expiry.date,
         expiry_remaining: apiUser.expiry.remaining,
         expiry_pending_duration: apiUser.expiry.pending_duration,
         server_status: data.serverStatus,
         last_checked: "just now",
+        is_online: apiUser.isOnline === true,
+        last_online: apiUser.lastOnline || null,
       };
 
       setDisplayData(dashboardData);
@@ -421,726 +423,320 @@ export default function UsageDashboard() {
       setDisplayedUsed(0);
       setPreviousUsed(0);
       setIsLoadingCheck(false);
-
-      toast({
-        title: "Success!",
-        description: `Usage data loaded for ${apiUser.name}.`,
-      });
-
-      localStorage.setItem("nextune_username", apiUser.name);
-
-      animateUsageCounter(Number(apiUser.quota.totalUsed));
-    } catch (error: unknown) {
-      setIsLoadingCheck(false);
-      const err = error as any;
-      if (err.response && err.response.status === 404) {
-        setErrorModal({ type: "not_found", visible: true });
-      } else if (err.response && err.response.status === 429) {
-        setErrorModal({ type: "rate_limit", visible: true });
+      setUsername(apiUser.name);
+      // Old links carry the name itself; the server answers "name" for those.
+      if (viaLink && data.lookup === "link") {
+        setLinkKey(target);
+        localStorage.setItem(LINK_KEY, target);
+        localStorage.removeItem(NAME_KEY);
       } else {
-        setErrorModal({ type: "server_error", visible: true });
+        setLinkKey(null);
+        localStorage.setItem(NAME_KEY, apiUser.name);
+        localStorage.removeItem(LINK_KEY);
+      }
+      animateCounter(Number(apiUser.quota.totalUsed));
+      if (Date.now() - testedAt.current > STALE_AFTER_MS && Date.now() >= nextTestAt) void testConnection();
+    } catch (error: unknown) {
+      const status = isAxiosError(error) ? error.response?.status : undefined;
+      if (status === 404) notFound();
+      else {
+        setIsLoadingCheck(false);
+        setErrorModal({ type: status === 429 ? "rate_limit" : "server_error", visible: true });
       }
     }
   };
 
-  const animateUsageCounter = (targetValue: number) => {
-    setIsAnimating(true);
-    const startValue = 0;
-    const difference = targetValue;
-    const duration = 1.2;
-    const steps = 60;
-    const stepDuration = (duration * 1000) / steps;
-    let currentStep = 0;
-
-    if (animationRef.current) {
-      clearInterval(animationRef.current);
-    }
-
-    animationRef.current = setInterval(() => {
-      currentStep++;
-      const progress = currentStep / steps;
-      const easeProgress =
-        progress < 0.5
-          ? 2 * progress * progress
-          : -1 + (4 - 2 * progress) * progress;
-      const currentValue = startValue + difference * easeProgress;
-      setDisplayedUsed(Number.parseFloat(currentValue.toFixed(1)));
-
-      if (currentStep >= steps) {
-        setDisplayedUsed(targetValue);
-        setPreviousUsed(targetValue);
-        setIsAnimating(false);
-        if (animationRef.current) {
-          clearInterval(animationRef.current);
-        }
-      }
-    }, stepDuration);
-  };
-
-  const handleRetry = () => {
-    setErrorModal({ type: null, visible: false });
-    if (errorModal.type === "server_error" || errorModal.type === "rate_limit") {
-      checkUsage();
-    }
-  };
-
-  const handleTryAgain = () => {
-    setErrorModal({ type: null, visible: false });
-    setUsername("");
-    setIsSubmitted(false);
-    setDisplayData(null);
-  };
-
+  // On arrival: a private link (?u=...) first, otherwise whatever this browser
+  // checked last. Run just after mount, so the check starts from a rendered page.
   useEffect(() => {
-    return () => {
-      if (animationRef.current) {
-        clearInterval(animationRef.current);
+    const timer = setTimeout(() => {
+      const fromLink = (searchParams.get("u") || searchParams.get("user"))?.trim();
+      if (fromLink) {
+        // Keep the code out of the address bar and the browser history.
+        window.history.replaceState(null, "", window.location.pathname);
+        void checkUsage({ key: fromLink, viaLink: true });
+        return;
       }
-
-    };
+      const link = localStorage.getItem(LINK_KEY);
+      const name = localStorage.getItem(NAME_KEY);
+      if (link) void checkUsage({ key: link, viaLink: true });
+      else if (name) {
+        setUsername(name);
+        void checkUsage({ key: name, viaLink: false });
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const getStatusColor = (status: UserStatus) => {
-    if (status === "Active") return "bg-green-500/10 text-green-700";
-    if (status === "Inactive - Quota Exceeded")
-      return "bg-orange-500/10 text-orange-700";
-    if (status === "Expired") return "bg-orange-500/10 text-orange-700";
-    if (status === "Disabled") return "bg-gray-500/10 text-gray-700";
-    if (status === "Unknown") return "bg-gray-500/10 text-gray-700";
-    return "bg-gray-500/10 text-gray-700";
-  };
-
+  // Derived
   const isUnlimited = displayData?.total === null;
-  const isValidData =
-    displayData &&
-    !isUnlimited &&
-    displayData.total !== null &&
-    displayData.total > 0 &&
-    displayData.used >= 0;
-  const isLimitExceeded = isValidData && displayData.used > (displayData.total ?? 0);
-  const calculatePercentage = (value: number) =>
-    displayData && displayData.total !== null ? (value / displayData.total) * 100 : 0;
-  const progressPercentage = isValidData
-    ? Math.min((displayedUsed / (displayData.total ?? 1)) * 100, 100)
-    : 0;
-  const actualPercentage = isValidData
-    ? (displayedUsed / (displayData.total ?? 1)) * 100
-    : 0;
-
-  // --------------------
-
-  const unlimitedTotal = displayData
-    ? displayData.download + displayData.upload
-    : 0;
-
-  const unlimitedDownloadPercent = displayData
-    ? (displayData.download / unlimitedTotal) * 100
-    : 0;
-
-  const unlimitedUploadPercent = displayData
-    ? (displayData.upload / unlimitedTotal) * 100
-    : 0;
+  const total = displayData?.total ?? 0;
+  const isLimitExceeded = !!displayData && !isUnlimited && total > 0 && displayData.used >= total;
+  // remaining counts down from the total while the used counter animates up
+  const animatedLeft = displayData && !isUnlimited ? Math.max(total - displayedUsed, 0) : 0;
+  const level = !displayData ? 0.55 : isUnlimited ? 1 : total > 0 ? Math.min(animatedLeft / total, 1) : 0;
+  const isRefreshing = displayData && displayData.username.toLowerCase() === username.trim().toLowerCase();
+  const note = displayData ? statusNote(displayData.status) : null;
 
   return (
-    <section
-      id="usage"
-      className="bg-gradient-to-b from-background to-background/50"
-    >
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8">
-        {/* section header */}
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6 }}
-          className="text-center mb-12"
-        >
-          <h2 className="text-4xl md:text-5xl font-bold font-display mb-4">
-            {usageContent.sectionTitle}
-          </h2>
-          <p className="text-lg text-foreground/60">
-            {usageContent.sectionDescription}
-          </p>
-        </motion.div>
+    <section className="site-container pt-6 pb-16">
+      <div className="flex flex-wrap items-end justify-between gap-x-12 gap-y-6">
+        <h1 className="text-[clamp(35px,5vw,64px)] leading-none font-bold tracking-[-0.04em]">How much is left?</h1>
 
-        <motion.div
-          initial={{ opacity: 0, y: 20 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.6 }}
-          className="mb-12"
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            checkUsage();
+          }}
+          className="w-full max-w-[480px]"
         >
-          <div className="flex flex-col sm:flex-row gap-4">
-            <div className="flex-1 flex items-center px-6 py-3 rounded-lg border border-border bg-card focus-within:ring-2 focus-within:ring-orange-500/50 transition-all">
-              <span
-                className={`font-medium pr-1 whitespace-nowrap transition-colors duration-200 ${inputFocused ? "text-gray-700" : "text-gray-500"
-                  }`}
-              >
-                {usageContent.inputPrefix}
-              </span>
-              <motion.input
+          <div className="flex gap-2">
+            <label className="flex h-14 min-w-0 flex-1 items-center rounded-full bg-white pr-2 pl-5 focus-within:outline-3 focus-within:outline-offset-2 focus-within:outline-coral">
+              <span className="sr-only">Username</span>
+              <input
                 ref={inputRef}
                 type="text"
-                placeholder={usageContent.emptyMessage}
+                autoComplete="username"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="Your username"
                 value={username}
-                onChange={(e) => setUsername(e.target.value.toLowerCase())}
-                onKeyDown={(e) => e.key === "Enter" && checkUsage()}
-                onFocus={() => setInputFocused(true)}
-                onBlur={() => setInputFocused(false)}
-                className={`flex-1 bg-transparent text-foreground placeholder:text-foreground/40 focus:outline-none transition-all`}
+                onChange={(e) => setUsername(e.target.value)}
+                aria-invalid={hasError}
+                aria-describedby={hasError ? "username-error" : undefined}
+                className="h-full w-full min-w-0 bg-transparent text-[18px] font-semibold text-ink-deep placeholder:text-ink/35 focus:outline-none"
               />
-            </div>
-
-            <motion.button
-              onClick={() => checkUsage()}
+            </label>
+            <button
+              type="submit"
               disabled={isAnimating || isLoadingCheck}
-              whileHover={{ scale: 1.05 }}
-              whileTap={{ scale: 0.95 }}
-              className={`px-8 py-3 rounded-lg bg-gradient-to-r from-orange-500 to-orange-600 text-white font-semibold hover:shadow-lg hover:shadow-orange-500/30 transition-all duration-300 flex items-center justify-center gap-2 group whitespace-nowrap ${isAnimating || isLoadingCheck
-                ? "opacity-70 cursor-not-allowed"
-                : ""
-                }`}
+              className="inline-flex h-14 shrink-0 items-center justify-center gap-2 rounded-full bg-coral px-6 text-[18px] font-bold text-coral-ink transition-colors hover:bg-[#ff7357] focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ink disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {isLoadingCheck ? (
-                <motion.div
-                  animate={{ rotate: 360 }}
-                  transition={{
-                    duration: 1,
-                    repeat: Number.POSITIVE_INFINITY,
-                    ease: "linear",
-                  }}
-                >
-                  <Loader size={18} />
-                </motion.div>
-              ) : (
-                <Search size={18} />
-              )}
-              {isLoadingCheck
-                ? `${usageContent.checkingLabel}`
-                : `${usageContent.checkButtonLabel}`}
-            </motion.button>
+              {isLoadingCheck ? <Loader2 size={18} className="animate-spin" /> : isRefreshing ? <RefreshCw size={17} /> : null}
+              {isLoadingCheck ? "Checking" : isRefreshing ? "Refresh" : "Check"}
+            </button>
           </div>
           {hasError && (
-            <motion.p
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              className="text-red-500 text-sm mt-2"
-            >
-              {usageContent.errorMessages.emptyInput}
-            </motion.p>
+            <p id="username-error" className="mt-2 pl-5 text-[16px] font-semibold text-[#b3261e]">
+              Enter your username first.
+            </p>
           )}
-        </motion.div>
+        </form>
+      </div>
 
-        <AnimatePresence>
-          {errorModal.visible && (
+      {/* Error dialog */}
+      <AnimatePresence>
+        {errorModal.visible && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-ink-deep/50 p-4"
+            onClick={() => setErrorModal({ type: null, visible: false })}
+          >
             <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
-              onClick={() => setErrorModal({ type: null, visible: false })}
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="usage-error-title"
+              initial={{ scale: 0.96, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.96, opacity: 0 }}
+              className="w-full max-w-sm rounded-3xl bg-white p-7 font-site text-ink-deep shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
             >
-              <motion.div
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.9, opacity: 0 }}
-                transition={{ duration: 0.3 }}
-                className="bg-card border border-border rounded-lg p-6 max-w-md w-full shadow-xl"
-                onClick={(e) => e.stopPropagation()}
-              >
-                {errorModal.type === "not_found" ? (
-                  <>
-                    <h3 className="text-xl font-bold font-display mb-2">
-                      {usageContent.errorMessages.notFoundTitle}
-                    </h3>
-                    <p className="text-foreground/60 mb-6">
-                      {usageContent.errorMessages.notFoundDesc}
-                    </p>
-                    <div className="flex gap-3">
-                      <button
-                        onClick={handleTryAgain}
-                        className="flex-1 px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 transition-colors font-semibold"
-                      >
-                        Try Again
-                      </button>
-                      <button
-                        onClick={() =>
-                          setErrorModal({ type: null, visible: false })
-                        }
-                        className="flex-1 px-4 py-2 bg-border text-foreground rounded-lg hover:bg-border/80 transition-colors font-semibold"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </>
-                ) : errorModal.type === "rate_limit" ? (
-                  <>
-                    <h3 className="text-xl font-bold font-display mb-2">
-                      {usageContent.errorMessages.rateLimitTitle}
-                    </h3>
-                    <p className="text-foreground/60 mb-6">
-                      {usageContent.errorMessages.rateLimitDesc}
-                    </p>
-                    <div className="flex gap-3">
-                      <button
-                        onClick={handleRetry}
-                        className="flex-1 px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 transition-colors font-semibold"
-                      >
-                        Retry
-                      </button>
-                      <button
-                        onClick={() =>
-                          setErrorModal({ type: null, visible: false })
-                        }
-                        className="flex-1 px-4 py-2 bg-border text-foreground rounded-lg hover:bg-border/80 transition-colors font-semibold"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <>
-                    <h3 className="text-xl font-bold font-display mb-2">
-                      {usageContent.errorMessages.serverErrorTitle}
-                    </h3>
-                    <p className="text-foreground/60 mb-6">
-                      {usageContent.errorMessages.serverErrorDesc}
-                    </p>
-                    <div className="flex gap-3">
-                      <button
-                        onClick={handleRetry}
-                        className="flex-1 px-4 py-2 bg-orange-500 text-white rounded-lg hover:bg-orange-600 transition-colors font-semibold"
-                      >
-                        Retry
-                      </button>
-                      <button
-                        onClick={() =>
-                          setErrorModal({ type: null, visible: false })
-                        }
-                        className="flex-1 px-4 py-2 bg-border text-foreground rounded-lg hover:bg-border/80 transition-colors font-semibold"
-                      >
-                        Cancel
-                      </button>
-                    </div>
-                  </>
-                )}
-              </motion.div>
+              <AlertCircle size={28} className="mb-4 text-coral" />
+              <h2 id="usage-error-title" className="text-[24px] leading-tight font-bold tracking-[-0.02em]">
+                {errorModal.type === "not_found"
+                  ? "We can't find that username"
+                  : errorModal.type === "link_not_found"
+                    ? "This link doesn't work anymore"
+                    : errorModal.type === "rate_limit"
+                      ? "Too many checks"
+                      : "We can't reach the server"}
+              </h2>
+              <p className="mt-2 mb-6 text-[17px]">
+                {errorModal.type === "not_found"
+                  ? "Check the spelling against the name we sent you, then try again."
+                  : errorModal.type === "link_not_found"
+                    ? "Type your username instead, or ask the person who set up your account for a new link."
+                    : errorModal.type === "rate_limit"
+                    ? "Please wait a few minutes, then check again."
+                    : "Check your internet connection and try again."}
+              </p>
+              <div className="flex gap-3">
+                <button
+                  autoFocus
+                  onClick={() => {
+                    setErrorModal({ type: null, visible: false });
+                    if (errorModal.type === "not_found" || errorModal.type === "link_not_found") {
+                      setUsername("");
+                      setIsSubmitted(false);
+                      setDisplayData(null);
+                      inputRef.current?.focus();
+                    } else checkUsage();
+                  }}
+                  className="h-12 flex-1 rounded-full bg-coral text-[17px] font-bold text-coral-ink hover:bg-[#ff7357]"
+                >
+                  {errorModal.type === "not_found" ? "Try again" : errorModal.type === "link_not_found" ? "Type my username" : "Retry"}
+                </button>
+                <button
+                  onClick={() => setErrorModal({ type: null, visible: false })}
+                  className="h-12 flex-1 rounded-full bg-foam text-[17px] font-bold text-ink hover:bg-sky"
+                >
+                  Close
+                </button>
+              </div>
             </motion.div>
-          )}
-        </AnimatePresence>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
-        <AnimatePresence mode="wait">
-          {!isSubmitted ? (
-            <LockedPlaceholder key="locked" isLoading={isLoadingCheck} />
-          ) : displayData ? (
-            <motion.div
-              key="dashboard"
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: 20 }}
-              transition={{ duration: 0.4 }}
-              className="grid md:grid-cols-2 gap-6 md:gap-8 md:gap-y-0"
-            >
-              {/* left col: circular progress + connection insights */}
-              <motion.div
-                className="flex flex-col items-center justify-center md:h-full md:order-1 order-1"
-              >
-                {/* circular progress meter */}
-                <div className="relative w-64 h-64 my-auto">
-                  {/* unlimited */}
-                  {isUnlimited ? (
-                    <svg
-                      className="w-full h-full transform -rotate-90 opacity-40"
-                      viewBox="0 0 200 200"
-                    >
-                      <circle
-                        cx="100"
-                        cy="100"
-                        r="90"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="8"
-                        className="text-border/50"
-                      />
-                    </svg>
-                  ) : /* limited */
-                    isValidData ? (
-                      <svg
-                        className="w-full h-full transform -rotate-90"
-                        viewBox="0 0 200 200"
-                      >
-                        {/* bg */}
-                        <circle
-                          cx="100"
-                          cy="100"
-                          r="90"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="8"
-                          className="text-border/50"
-                        />
+      {/* Result card */}
+      <div aria-busy={isLoadingCheck} className="mt-7 overflow-hidden rounded-[28px] bg-white">
+        {isSubmitted && displayData ? (
+          <div className="p-6 sm:p-10">
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+              <p className="flex items-center gap-2.5 text-[19px] font-bold">
+                <span className={`h-3 w-3 shrink-0 rounded-full ${displayData.is_online ? "bg-[#14845f] motion-safe:animate-pulse" : "bg-ink/30"}`} />
+                {displayData.is_online ? (
+                  `${displayData.username} is online`
+                ) : (
+                  <span
+                    title={
+                      displayData.last_online && displayData.last_online > 0
+                        ? new Date(displayData.last_online).toLocaleString("en-GB")
+                        : undefined
+                    }
+                  >
+                    {displayData.last_online && displayData.last_online > 0
+                      ? `${displayData.username} was last online ${formatLastOnline(displayData.last_online)}`
+                      : `${displayData.username} hasn't connected yet`}
+                  </span>
+                )}
+              </p>
+              <p className="text-[15px] text-ink/70">Checked {formatLastChecked(secondsSinceCheck)}</p>
+            </div>
 
-                        {/* progress */}
-                        <circle
-                          cx="100"
-                          cy="100"
-                          r="90"
-                          fill="none"
-                          stroke={`url(#gradient${isLimitExceeded ? "Warning" : ""
-                            })`}
-                          strokeWidth="8"
-                          strokeDasharray={2 * Math.PI * 90}
-                          strokeDashoffset={
-                            2 * Math.PI * 90 * (1 - progressPercentage / 100)
-                          }
-                          strokeLinecap="round"
-                          style={{ transition: "stroke-dashoffset 0.05s linear" }}
-                        />
+            {note && <p className="mt-5 rounded-2xl bg-[#ffe3dc] px-4 py-3 font-semibold text-coral-ink">{note}</p>}
 
-                        <defs>
-                          <linearGradient
-                            id="gradient"
-                            x1="0%"
-                            y1="0%"
-                            x2="100%"
-                            y2="100%"
-                          >
-                            <stop offset="0%" stopColor="rgb(249,115,22)" />
-                            <stop offset="100%" stopColor="rgb(255,59,48)" />
-                          </linearGradient>
-
-                          <linearGradient
-                            id="gradientWarning"
-                            x1="0%"
-                            y1="0%"
-                            x2="100%"
-                            y2="100%"
-                          >
-                            <stop offset="0%" stopColor="rgb(255,107,61)" />
-                            <stop offset="100%" stopColor="rgb(255,59,48)" />
-                          </linearGradient>
-                        </defs>
-                      </svg>
-                    ) : (
-                      /* fallback when not unlimited & no data */
-                      <svg
-                        className="w-full h-full transform -rotate-90"
-                        viewBox="0 0 200 200"
-                      >
-                        <circle
-                          cx="100"
-                          cy="100"
-                          r="90"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="8"
-                          className="text-gray-300"
-                        />
-                      </svg>
-                    )}
-
-                  {/* center content */}
-                  <div className="absolute inset-0 flex flex-col items-center justify-center">
-                    {isUnlimited ? (
-                      <>
-                        <p className="text-5xl font-bold font-display text-orange-500">
-                          {displayedUsed.toFixed(1)} GB
-                        </p>
-
-                        <p className="text-sm text-foreground/60 mt-1">
-                          of Unlimited
-                        </p>
-
-                        <span className="mt-4 px-3 py-1 rounded-full text-xs font-semibold bg-orange-500/10 text-orange-500 flex items-center gap-1">
-                          <Infinity size={14} />
-                        </span>
-                      </>
-                    ) : isValidData ? (
-                      <>
-                        <p
-                          className={`text-4xl font-bold font-display ${isLimitExceeded ? "text-red-500" : "text-orange-500"
-                            }`}
-                        >
-                          {displayedUsed.toFixed(1)} GB
-                        </p>
-
-                        <p className="text-sm text-foreground/60 mt-1">
-                          of {displayData.total} GB
-                        </p>
-
-                        <span
-                          className={`mt-4 px-3 py-1 rounded-full text-xs font-semibold ${isLimitExceeded
-                            ? "bg-red-500/10 text-red-600"
-                            : "bg-orange-500/10 text-orange-500"
-                            }`}
-                        >
-                          {actualPercentage.toFixed(1)}% used
-                        </span>
-
-                        {isLimitExceeded && (
-                          <span className="mt-3 px-3 py-1 rounded-full bg-red-100 text-red-700 text-xs font-semibold">
-                            Limit Exceeded
-                          </span>
-                        )}
-                      </>
-                    ) : (
-                      <p className="text-center text-foreground/50 text-sm">
-                        Data unavailable
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-              </motion.div>
-
-              {/* right col: acc details & data breakdown */}
-              <motion.div
-                variants={{
-                  initial: { opacity: 0, x: 20 },
-                  animate: { opacity: 1, x: 0 },
-                }}
-                transition={{ duration: 0.4 }}
-                className="flex flex-col space-y-6 md:row-span-2 md:order-2 order-2"
-              >
-                <div className="p-6 rounded-2xl border border-border/50 bg-card shadow-lg hover:border-orange-500/30 transition-all">
-                  <p className="text-sm text-foreground/60 mb-2 font-bold font-display uppercase tracking-wider">
-                    Account Name
-                  </p>
-                  <div className="flex items-center justify-between">
-                    <p className="text-lg font-bold font-display">
-                      {displayData.username}
-                    </p>
-                    <div
-                      className={`flex items-center gap-2 px-3 py-1 rounded-full ${getStatusColor(
-                        displayData.status
-                      )}`}
-                    >
-                      <div className="w-2 h-2 rounded-full bg-current"></div>
-                      <span className="text-xs font-semibold">
-                        {displayData.status}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="p-6 rounded-2xl border border-border/50 bg-card shadow-lg hover:border-orange-500/30 transition-all">
-                  <p className="text-sm text-foreground/60 mb-2 font-bold font-display uppercase tracking-wider">
-                    Plan Expires
-                  </p>
-                  <div className="flex items-center justify-between gap-4">
-
-                    {displayData.expiry_date ? (
-                      <p className="text-lg font-bold">
-                        {new Date(displayData.expiry_date).toLocaleString(
-                          "en-US",
-                          {
-                            month: "short",
-                            day: "numeric",
-                            year: "numeric",
-                            hour: "numeric",
-                            minute: "numeric",
-                            hour12: true,
-                          }
-                        )}
-                      </p>
-                    ) : displayData.expiry_pending_duration ? (
-                      <p className="text-lg font-bold">
-                        {displayData.expiry_pending_duration}{" "}
-                        <span className="text-sm font-semibold text-foreground/60">
-                          (Starts after first use)
-                        </span>
-                      </p>
-                    ) : (
-                      <p className="text-lg font-bold">Never Expires</p>
-                    )}
-
-                    {/* expiry pill - hide if pending start */}
-                    {displayData.expiry_pending_duration ? null : displayData
-                      .expiry_remaining === null ||
-                      displayData.expiry_remaining === "N/A" ? (
-                      <span className="px-3 py-1 rounded-full bg-orange-500/10 text-orange-600 text-xs font-semibold whitespace-nowrap">
-                        <Infinity size={15} />
-                      </span>
-                    ) : (
-                      <span
-                        className={`px-3 py-1 rounded-full text-xs font-semibold whitespace-nowrap ${displayData.expiry_remaining === "Expired"
-                          ? "bg-red-500/10 text-red-600"
-                          : "bg-orange-500/10 text-orange-600"
-                          }`}
-                      >
-                        {displayData.expiry_remaining}
-                        {displayData.expiry_remaining !== "Expired" && " left"}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="p-6 rounded-2xl border border-border/50 bg-card shadow-lg hover:border-orange-500/30 transition-all">
-                  <p className="text-sm text-foreground/60 mb-4 font-bold font-display uppercase tracking-wider">
-                    Data Breakdown
-                  </p>
-
-                  {isUnlimited ? (
-                    <div className="flex h-2 rounded-full overflow-hidden mb-6 bg-gray-200">
-                      {/* download */}
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{ width: `${unlimitedDownloadPercent}%` }}
-                        transition={{ duration: 1 }}
-                        className="bg-orange-500"
-                      />
-
-                      {/* upload */}
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{ width: `${unlimitedUploadPercent}%` }}
-                        transition={{ duration: 1, delay: 0.2 }}
-                        className="bg-amber-400"
-                      />
-
-                      {/* no remaining bar in unlimited */}
-                    </div>
-                  ) : (
-                    <div className="flex h-2 rounded-full overflow-hidden mb-6 bg-gray-200">
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{
-                          width: `${calculatePercentage(
-                            displayData.download
-                          )}%`,
-                        }}
-                        transition={{ duration: 1 }}
-                        className="bg-orange-500"
-                      />
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{
-                          width: `${calculatePercentage(displayData.upload)}%`,
-                        }}
-                        transition={{ duration: 1, delay: 0.2 }}
-                        className="bg-amber-400"
-                      />
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{
-                          width: `${calculatePercentage(
-                            displayData.remaining!
-                          )}%`,
-                        }}
-                        transition={{ duration: 1, delay: 0.4 }}
-                        className="bg-gray-300"
-                      />
-                    </div>
-                  )}
-
-                  <div className="space-y-3">
-                    {/* download */}
-                    <div className="flex justify-between items-center">
-                      <div className="flex items-center gap-2">
-                        <div className="w-3 h-3 rounded-full bg-orange-500"></div>
-                        <span className="text-sm text-foreground/70">
-                          Download
-                        </span>
-                      </div>
-
-                      {isUnlimited ? (
-                        <span className="font-semibold text-foreground">
-                          {displayData.download.toFixed(1)} GB
-                        </span>
-                      ) : (
-                        <span className="font-semibold text-foreground">
-                          {displayData.download.toFixed(1)} GB (
-                          {calculatePercentage(displayData.download).toFixed(1)}
-                          %)
-                        </span>
-                      )}
-                    </div>
-
-                    {/* upload */}
-                    <div className="flex justify-between items-center">
-                      <div className="flex items-center gap-2">
-                        <div className="w-3 h-3 rounded-full bg-amber-400"></div>
-                        <span className="text-sm text-foreground/70">
-                          Upload
-                        </span>
-                      </div>
-
-                      {isUnlimited ? (
-                        <span className="font-semibold text-foreground">
-                          {displayData.upload.toFixed(1)} GB
-                        </span>
-                      ) : (
-                        <span className="font-semibold text-foreground">
-                          {displayData.upload.toFixed(1)} GB (
-                          {calculatePercentage(displayData.upload).toFixed(1)}%)
-                        </span>
-                      )}
-                    </div>
-
-                    {/* remaining */}
-                    <div className="flex justify-between items-center">
-                      <div className="flex items-center gap-2">
-                        <div className="w-3 h-3 rounded-full bg-gray-300"></div>
-                        <span className="text-sm text-foreground/70">
-                          Remaining
-                        </span>
-                      </div>
-
-                      {isUnlimited ? (
-                        <span className="font-semibold text-foreground">
-                          Unlimited
-                        </span>
-                      ) : (
-                        <span className="font-semibold text-foreground">
-                          {(displayData.remaining ?? 0).toFixed(1)} GB (
-                          {calculatePercentage(displayData.remaining ?? 0).toFixed(
-                            1
-                          )}
-                          %)
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-
-              </motion.div>
-
-              <motion.div
-                className="w-full h-fit p-6 rounded-2xl border border-border/50 bg-card shadow-lg hover:border-orange-500/30 transition-all md:col-start-1 md:row-start-2 md:order-3 order-3 self-end"
-                variants={{
-                  initial: { opacity: 0, x: -20 },
-                  animate: { opacity: 1, x: 0 },
-                }}
-                transition={{ duration: 0.4 }}
-              >
-                <p className="text-sm text-foreground/60 mb-4 font-bold font-display uppercase tracking-wider">
-                  Connection Info
+            <div className="mt-8 grid gap-10 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+              <div className="min-w-0">
+                <p
+                  className={`text-[clamp(60px,9vw,120px)] leading-[0.85] font-bold tracking-[-0.06em] whitespace-nowrap ${
+                    isLimitExceeded ? "text-[#b3261e]" : ""
+                  }`}
+                >
+                  {isUnlimited ? "Unlimited" : gb(animatedLeft)}
                 </p>
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <p className="text-xs font-semibold text-gray-500 tracking-wider mb-3">
-                      SERVER STATUS
-                    </p>
-                    <ServerStatusIndicator status={serverStatus} />
-                  </div>
+                <p className="mt-3 text-[22px] leading-snug font-semibold">
+                  {isUnlimited ? "no data limit" : `left of ${gb(total)}`}
+                </p>
 
-                  <div>
-                    <p className="text-xs font-semibold text-gray-500 tracking-wider mb-3">
-                      LAST CHECKED
-                    </p>
-                    <div className="flex items-center gap-2">
-                      <Clock size={14} className="text-orange-500" />
-                      <p className="font-semibold  text-sm">
-                        {formatLastChecked(secondsSinceCheck)}
-                      </p>
+                {!isUnlimited && total > 0 && (
+                  <div className="mt-8">
+                    {/* The boat sails along the bar: as far as it goes, that's what is left. */}
+                    <div className="relative h-14">
+                      <div className="absolute bottom-0 w-[68px] -translate-x-1/2" style={{ left: `${Math.min(Math.max(level * 100, 5), 95)}%` }}>
+                        <Boat className="w-full" />
+                      </div>
+                    </div>
+                    <div
+                      role="meter"
+                      aria-label="Data left"
+                      aria-valuemin={0}
+                      aria-valuemax={total}
+                      aria-valuenow={Number(animatedLeft.toFixed(1))}
+                      aria-valuetext={`${gb(animatedLeft)} left of ${gb(total)}`}
+                      className="h-4 overflow-hidden rounded-full bg-foam"
+                    >
+                      <div
+                        className={`h-full rounded-full ${level < 0.1 ? "bg-coral" : "bg-sea"}`}
+                        style={{ width: `${Math.max(level * 100, level > 0 ? 2 : 0)}%` }}
+                      />
+                    </div>
+                    <div className="mt-2 flex justify-between text-[15px] text-ink/70">
+                      <span>{gb(displayData.used)} used</span>
+                      <span>{gb(total)}</span>
                     </div>
                   </div>
+                )}
+              </div>
+
+              <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,180px),1fr))] gap-3 lg:grid-cols-1">
+                <div className="rounded-2xl bg-foam p-5">
+                  <dt className="text-[15px] text-ink/70">Plan</dt>
+                  {displayData.expiry_pending_duration ? (
+                    <>
+                      <dd className="mt-1 text-[22px] leading-tight font-bold">{displayData.expiry_pending_duration}</dd>
+                      <dd className="mt-1 text-[15px]">Starts when you first connect</dd>
+                    </>
+                  ) : displayData.expiry_remaining === "Expired" ? (
+                    <>
+                      <dd className="mt-1 text-[22px] leading-tight font-bold text-[#b3261e]">Ended</dd>
+                      {displayData.expiry_date && <dd className="mt-1 text-[15px]">{fullDate(displayData.expiry_date)}</dd>}
+                    </>
+                  ) : displayData.expiry_date && displayData.expiry_remaining && displayData.expiry_remaining !== "N/A" ? (
+                    <>
+                      <dd className="mt-1 text-[22px] leading-tight font-bold">Ends in {displayData.expiry_remaining}</dd>
+                      <dd className="mt-1 text-[15px]">{fullDate(displayData.expiry_date)}</dd>
+                    </>
+                  ) : (
+                    <dd className="mt-1 text-[22px] leading-tight font-bold">No end date</dd>
+                  )}
                 </div>
-              </motion.div>
-            </motion.div >
-          ) : null
-          }
-        </AnimatePresence >
-      </div >
-    </section >
+                <ConnectionTile
+                  serverStatus={displayData.server_status}
+                  quality={quality}
+                  testing={testing}
+                  limited={limited}
+                  nextTestAt={nextTestAt}
+                  onRetest={testConnection}
+                />
+              </dl>
+            </div>
+
+            <DataBreakdown download={displayData.download} upload={displayData.upload} />
+          </div>
+        ) : (
+          <div className="flex flex-wrap">
+            <div className={`flex-[1_1_320px] p-6 sm:p-10 ${isLoadingCheck ? "animate-pulse" : ""}`}>
+              <p className="text-[clamp(28px,3.4vw,40px)] leading-tight font-bold tracking-[-0.03em]">
+                {isLoadingCheck ? "Checking your account..." : "Your data shows up here"}
+              </p>
+              <p className="mt-4 max-w-[380px] text-[19px] leading-relaxed">
+                Type the username we sent you, or open the private link from our message. This page remembers you next time.
+              </p>
+            </div>
+            <div className="relative min-h-[220px] flex-[1_1_320px] overflow-hidden bg-foam sm:min-h-[260px]">
+              <div className="absolute inset-x-0 bottom-0 h-[45%] bg-sea">
+                <WaveEdge className="absolute bottom-[calc(100%-1px)] left-0 h-3.5 w-full" />
+                <Boat className="absolute bottom-[calc(100%-18px)] left-[30%] w-[120px]" />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="mt-6 grid gap-3 sm:grid-cols-2">
+        <div className="rounded-3xl bg-white/60 p-6">
+          <p className="text-[18px] font-bold">Need more data?</p>
+          <p className="mt-1 text-[17px]">{helpLine} Your link and username stay the same.</p>
+        </div>
+        <div className="rounded-3xl bg-white/60 p-6">
+          <p className="text-[18px] font-bold">Connected but nothing loads?</p>
+          <p className="mt-1 text-[17px]">Turn the VPN off and on again, or restart your Wi-Fi router or phone. Then check here that your plan is still active.</p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// useSearchParams() needs a Suspense boundary, or `next build` fails to prerender the page
+export default function UsageDashboard() {
+  return (
+    <Suspense fallback={null}>
+      <UsageDashboardInner />
+    </Suspense>
   );
 }

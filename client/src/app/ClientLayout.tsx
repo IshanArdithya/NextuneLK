@@ -1,10 +1,8 @@
 "use client";
 
 import type React from "react";
-import WhatsNewModal from "@/components/whats-new-modal";
+import { usePathname } from "next/navigation";
 import { ThemeProvider } from "@/components/theme-provider";
-import { AnimatePresence } from "framer-motion";
-import { ThemeTransitionWrapper } from "@/components/theme-transition-wrapper";
 import { Toaster } from "@/components/ui/toaster";
 
 export default function ClientLayout({
@@ -12,12 +10,12 @@ export default function ClientLayout({
 }: Readonly<{
   children: React.ReactNode;
 }>) {
+  // The public site is designed light-only; only the admin area (/{secret}/admin/...) follows the theme.
+  const isAdmin = usePathname().split("/")[2] === "admin";
+
   return (
-    <ThemeProvider attribute="class" defaultTheme="light" enableSystem>
-      <ThemeTransitionWrapper>
-        <AnimatePresence mode="wait">{children}</AnimatePresence>
-      </ThemeTransitionWrapper>
-      <WhatsNewModal />
+    <ThemeProvider attribute="class" defaultTheme="system" enableSystem forcedTheme={isAdmin ? undefined : "light"}>
+      {children}
       <Toaster />
     </ThemeProvider>
   );

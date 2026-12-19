@@ -1,35 +1,14 @@
-"use client";
-
-import { motion } from "framer-motion";
-import Navigation from "@/components/header";
-import Hero from "@/components/hero";
-import Features from "@/components/features";
-import Pricing from "@/components/pricing";
-import Testimonials from "@/components/testimonials";
-import CTA from "@/components/cta";
-import ContactUs from "@/components/contact-us";
-import Footer from "@/components/footer";
-import { pageVariants } from "@/lib/animation-variants";
+import SiteShell from "@/components/landing/site-shell";
+import Hero from "@/components/landing/hero";
+import Pricing from "@/components/landing/pricing";
+import SetupSection from "@/components/landing/setup-section";
 
 export default function Home() {
   return (
-    <motion.main
-      variants={pageVariants}
-      initial="initial"
-      animate="animate"
-      exit="exit"
-      className="bg-background text-foreground"
-    >
-      <Navigation />
+    <SiteShell>
       <Hero />
-      <div className="space-y-24 pb-24">
-        <Features />
-        <Pricing />
-        <Testimonials />
-        <CTA />
-        <ContactUs />
-      </div>
-      <Footer />
-    </motion.main>
+      <Pricing />
+      <SetupSection />
+    </SiteShell>
   );
 }

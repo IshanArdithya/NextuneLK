@@ -1,174 +1,55 @@
-"use client";
+import type { Metadata } from "next";
+import SiteShell from "@/components/landing/site-shell";
+import DeviceList, { GuidesUnavailable } from "@/components/landing/device-list";
+import { ThisDevice } from "@/components/setup/parts";
+import { getGuides } from "@/lib/guides-server";
+import { helpLine } from "@/lib/site";
 
-import { motion, Variants } from "framer-motion";
-import { useEffect, useState } from "react";
-import Navigation from "@/components/header";
-import Footer from "@/components/footer";
-import { setupData } from "@/data/setup-guides";
-import { Monitor, Smartphone, Apple, ArrowRight, Terminal, Zap, ShieldCheck } from "lucide-react";
-import Link from "next/link";
+export const metadata: Metadata = { title: "Set up NextuneLK" };
 
-const iconMap = {
-  windows: Monitor,
-  android: Smartphone,
-  apple: Apple,
-};
+const overview = [
+  ["Install the app", "Each guide links to the official download."],
+  ["Paste your link", "We send it to you when your plan starts."],
+  ["Connect", "Then check you're online on the usage page."],
+];
 
-const containerVariants: Variants = {
-  hidden: { opacity: 0 },
-  visible: {
-    opacity: 1,
-    transition: {
-      staggerChildren: 0.1,
-    },
-  },
-};
-
-const itemVariants: Variants = {
-  hidden: { y: 20, opacity: 0 },
-  visible: {
-    y: 0,
-    opacity: 1,
-    transition: {
-      type: "spring",
-      stiffness: 100,
-    },
-  },
-};
-
-export default function SetupPage() {
-  const [detectedOS, setDetectedOS] = useState<string>("windows");
-
-  useEffect(() => {
-    const userAgent = window.navigator.userAgent.toLowerCase();
-    let os = "windows";
-    if (userAgent.indexOf("win") !== -1) os = "windows";
-    else if (userAgent.indexOf("mac") !== -1 && userAgent.indexOf("iphone") === -1 && userAgent.indexOf("ipad") === -1) os = "macos";
-    else if (userAgent.indexOf("linux") !== -1) os = "linux";
-    else if (userAgent.indexOf("iphone") !== -1 || userAgent.indexOf("ipad") !== -1) os = "ios";
-    else if (userAgent.indexOf("android") !== -1) os = "android";
-    setDetectedOS(os);
-  }, []);
-
-  const featuredOS = setupData.find(os => os.id === detectedOS) || setupData[0];
-  const otherOS = setupData.filter(os => os.id !== featuredOS.id);
+export default async function SetupPage() {
+  const guides = await getGuides();
 
   return (
-    <div className="min-h-screen bg-white dark:bg-[#0a0a0c] flex flex-col">
-      <Navigation />
+    <SiteShell>
+      <div className="site-container pt-6 pb-16">
+        <h1 className="text-[clamp(38px,5.4vw,68px)] leading-none font-bold tracking-[-0.04em]">Set up NextuneLK</h1>
+        <p className="mt-4 max-w-[560px] text-[21px]">Three steps on any phone or computer. It takes about five minutes.</p>
 
-      <main className="grow pt-32 pb-20 relative overflow-hidden">
-        {/* bg accents */}
-        <div className="absolute top-0 right-0 w-[500px] h-[500px] bg-orange-500/5 blur-[120px] rounded-full -mr-64 -mt-64 pointer-events-none" />
-        <div className="absolute bottom-0 left-0 w-[400px] h-[400px] bg-amber-500/5 blur-[100px] rounded-full -ml-48 -mb-48 pointer-events-none" />
+        <ol className="mt-9 grid gap-4 md:grid-cols-3">
+          {overview.map(([title, body], i) => (
+            <li key={title} className="flex gap-4 rounded-3xl bg-white p-6">
+              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-ink text-[20px] font-bold text-white">
+                {i + 1}
+              </span>
+              <div>
+                <h2 className="text-[22px] leading-tight font-bold">{title}</h2>
+                <p className="mt-1">{body}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
 
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 relative">
-          <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-12 mb-20">
-            <header className="max-w-2xl">
-              <motion.div
-                initial={{ opacity: 0, x: -20 }}
-                animate={{ opacity: 1, x: 0 }}
-                transition={{ duration: 0.5 }}
-                className="space-y-6"
-              >
-                <h1 className="text-4xl md:text-5xl font-bold font-display tracking-tight text-slate-900 dark:text-white leading-tight">
-                  Connect Your <span className="text-orange-500">Universe.</span>
-                </h1>
+        {guides && <ThisDevice devices={guides.devices} />}
+      </div>
 
-                <p className="text-base text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
-                  Get started with our high-performance nodes, optimized for your {featuredOS.name} device. Secure every connection with ease.
-                </p>
-              </motion.div>
-            </header>
+      <section aria-labelledby="all-devices" className="bg-sand py-16">
+        <div className="site-container flex flex-wrap gap-x-18 gap-y-8">
+          <div className="flex-[1_1_300px]">
+            <h2 id="all-devices" className="text-[clamp(32px,4vw,48px)] leading-none font-bold tracking-[-0.035em]">
+              Choose your device
+            </h2>
+            <p className="mt-4 max-w-[340px] text-[19px]">Stuck at any point? {helpLine}</p>
           </div>
-
-          <motion.div
-            variants={containerVariants}
-            initial="hidden"
-            animate="visible"
-            className="grid grid-cols-1 md:grid-cols-12 gap-6 items-stretch"
-          >
-            {/* featured OS Card */}
-            <motion.div variants={itemVariants} className="md:col-span-8">
-              <Link href={`/setup/${featuredOS.id}`} className="group block relative h-full">
-                <div className="relative h-full p-8 md:p-10 rounded-[2.5rem] bg-white dark:bg-white/5 border border-orange-500/50 shadow-2xl shadow-orange-500/10 hover:border-orange-500/20 transition-all duration-500 hover:-translate-y-2 overflow-hidden flex flex-col justify-between">
-                  <div className="absolute inset-0 bg-linear-to-br from-orange-500 to-amber-500 opacity-0 group-hover:opacity-[0.03] transition-opacity duration-500" />
-
-                  <div className="flex items-center justify-between gap-4 mb-8">
-                    <div className="flex items-center gap-5">
-                      <div className="w-16 h-16 bg-orange-500/10 rounded-2xl flex items-center justify-center group-hover:bg-linear-to-br group-hover:from-orange-500 group-hover:to-amber-500 transition-all duration-500 shrink-0">
-                        {(() => {
-                          const Icon = (featuredOS.id === 'windows' || featuredOS.id === 'linux' ? Monitor : featuredOS.id === 'macos' ? Apple : Smartphone);
-                          return <Icon size={32} className="text-orange-500 group-hover:text-white transition-colors" />;
-                        })()}
-                      </div>
-                      <h2 className="text-3xl font-bold font-display dark:text-white group-hover:text-orange-500 transition-colors tracking-tight">{featuredOS.name}</h2>
-                    </div>
-
-                    <div className="flex items-center gap-2 px-4 py-1.5 bg-orange-500 text-white rounded-full text-[10px] font-black uppercase tracking-[0.2em] shadow-lg shadow-orange-500/20 whitespace-nowrap shrink-0">
-                      <ShieldCheck size={10} />
-                      <span>Best for you</span>
-                    </div>
-                  </div>
-
-                  <div className="grow">
-                    <p className="text-slate-600 dark:text-slate-400 max-w-md leading-relaxed text-base mb-8">
-                      {featuredOS.id === 'windows' && "Enterprise-grade security with advanced kill-switch and gaming optimization."}
-                      {featuredOS.id === 'macos' && "Native performance for Apple Silicon and Intel Macs with one-click connect."}
-                      {featuredOS.id === 'linux' && "High-performance CLI tools optimized for Debian, Ubuntu, and Arch distributions."}
-                      {featuredOS.id === 'android' && "Secure mobile browsing with battery-saving protocols for all Android devices."}
-                      {featuredOS.id === 'ios' && "One-tap security and seamless integration for your iPhone and iPad ecosystem."}
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2 text-orange-500 font-bold group/btn mt-8 text-base">
-                    <span>Setup {featuredOS.name}</span>
-                    <ArrowRight size={18} className="group-hover/btn:translate-x-1 transition-transform" />
-                  </div>
-                </div>
-              </Link>
-            </motion.div>
-
-            {/* Other OS Cards */}
-            {otherOS.map((os) => {
-              const Icon = (os.id === 'windows' || os.id === 'linux' ? Monitor : os.id === 'macos' ? Apple : Smartphone);
-              return (
-                <motion.div key={os.id} variants={itemVariants} className="md:col-span-4">
-                  <Link href={`/setup/${os.id}`} className="group block relative h-full">
-                    <div className="relative h-full p-8 md:p-10 rounded-[2.5rem] bg-white dark:bg-white/5 border border-slate-200 dark:border-white/10 shadow-xl shadow-slate-200/50 dark:shadow-none hover:border-orange-500/20 transition-all duration-500 hover:-translate-y-2 overflow-hidden flex flex-col justify-between">
-                      <div className="absolute inset-0 bg-linear-to-br from-orange-500 to-amber-500 opacity-0 group-hover:opacity-[0.03] transition-opacity duration-500" />
-
-                      <div className="flex flex-col gap-6">
-                        <div className="w-14 h-14 bg-slate-100 dark:bg-white/5 rounded-2xl flex items-center justify-center group-hover:bg-linear-to-br group-hover:from-orange-500 group-hover:to-amber-500 transition-all duration-500">
-                          <Icon size={24} className="text-slate-500 dark:text-slate-400 group-hover:text-white transition-colors" />
-                        </div>
-
-                        <div>
-                          <h3 className="text-2xl font-bold font-display mb-2 dark:text-white group-hover:text-orange-500 transition-colors">{os.name}</h3>
-                          <p className="text-slate-500 dark:text-slate-400 text-base leading-relaxed">
-                            {os.id === 'windows' && "Advanced VPN tools for PC."}
-                            {os.id === 'macos' && "Native Mac security."}
-                            {os.id === 'linux' && "CLI-based power tools."}
-                            {os.id === 'android' && "Secure mobile browsing."}
-                            {os.id === 'ios' && "iPhone & iPad security."}
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 text-orange-500 font-bold text-base group/btn mt-6">
-                        <span>Setup</span>
-                        <ArrowRight size={16} className="group-hover/btn:translate-x-1 transition-transform" />
-                      </div>
-                    </div>
-                  </Link>
-                </motion.div>
-              );
-            })}
-          </motion.div>
+          {guides ? <DeviceList devices={guides.devices} className="flex-[2_1_560px]" /> : <GuidesUnavailable className="flex-[2_1_560px]" />}
         </div>
-      </main>
-
-      <Footer />
-    </div>
+      </section>
+    </SiteShell>
   );
 }

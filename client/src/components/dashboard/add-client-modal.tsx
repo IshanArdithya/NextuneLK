@@ -1,12 +1,14 @@
 "use client";
 
 import React, { useState } from "react";
-import axios from "axios";
-import api from "@/lib/api";
+import api, { apiError } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { Checkbox } from "@/components/ui/checkbox";
 import { CustomerSearch } from "./customer-search";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -23,7 +25,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
-import { Loader2, User, Info, Plus, Package } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -34,13 +36,18 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Pill } from "@/components/admin/kit";
+import { formatMoney } from "@/lib/admin/clients";
 
 interface AddClientModalProps {
   open: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  /** The inbound picked when the dialog opens. */
   inboundId: number | null;
+  /** The protocol of `inboundId`, used when `inbounds` doesn't list it. */
   protocol: string;
+  inbounds?: { id: number; remark: string; protocol: string }[];
 }
 
 export default function AddClientModal({
@@ -49,7 +56,10 @@ export default function AddClientModal({
   onSuccess,
   inboundId,
   protocol,
+  inbounds = [],
 }: AddClientModalProps) {
+  const [mainInbound, setMainInbound] = useState<number | null>(inboundId);
+  const [extraInbounds, setExtraInbounds] = useState<number[]>([]);
   const [xuiEmail, setXuiEmail] = useState("");
   const [selectedCustomer, setSelectedCustomer] = useState<{id?: string, name?: string | null, email?: string | null} | null>(null);
   const [isNewCustomer, setIsNewCustomer] = useState(false);
@@ -63,11 +73,36 @@ export default function AddClientModal({
   const [startAfterFirstUse, setStartAfterFirstUse] = useState(false);
   const [durationDays, setDurationDays] = useState("");
   const [loading, setLoading] = useState(false);
-  const [presets, setPresets] = useState<any[]>([]);
+  const [presets, setPresets] = useState<{ id: string; name: string; quotaGB: number; days: number; amount: number }[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState<string>("none_manual");
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [countdown, setCountdown] = useState(3);
   const { toast } = useToast();
+
+  // Each time the dialog opens, start from the inbound the caller picked.
+  // (Opened from a link before the inbounds load, pick it up once they do.)
+  const [seen, setSeen] = useState({ open, inboundId });
+  if (seen.open !== open || seen.inboundId !== inboundId) {
+    setSeen({ open, inboundId });
+    if (open && !seen.open) {
+      setMainInbound(inboundId);
+      setExtraInbounds([]);
+    } else if (open && mainInbound === null) {
+      setMainInbound(inboundId);
+    }
+  }
+
+  const main = inbounds.find((ib) => ib.id === mainInbound);
+  const mainProtocol = (main?.protocol ?? (mainInbound === inboundId ? protocol : "")).toLowerCase();
+  const otherInbounds = inbounds.filter((ib) => ib.id !== mainInbound);
+
+  const chooseMainInbound = (value: string) => {
+    const id = Number(value);
+    setMainInbound(id);
+    setExtraInbounds((prev) => prev.filter((x) => x !== id));
+    // Flow only exists on VLESS.
+    if (inbounds.find((ib) => ib.id === id)?.protocol.toLowerCase() !== "vless") setFlow("");
+  };
 
   React.useEffect(() => {
     if (open) {
@@ -81,21 +116,20 @@ export default function AddClientModal({
     }
   }, [open]);
 
-  React.useEffect(() => {
-    if (selectedPresetId && selectedPresetId !== "none_manual") {
-      const p = presets.find(x => x.id === selectedPresetId);
-      if (p) {
-        setTotalGB(p.quotaGB.toString());
-        setDurationDays(p.days.toString());
-        setStartAfterFirstUse(true);
-        setAmountPaid(p.amount.toString());
-      }
+  // Picking a saved plan fills in its data, days and price.
+  const choosePreset = (id: string) => {
+    setSelectedPresetId(id);
+    const p = presets.find((x) => x.id === id);
+    if (p) {
+      setTotalGB(p.quotaGB.toString());
+      setDurationDays(p.days.toString());
+      setStartAfterFirstUse(true);
+      setAmountPaid(p.amount.toString());
     }
-  }, [selectedPresetId, presets]);
+  };
 
   React.useEffect(() => {
     if (confirmOpen) {
-      setCountdown(3);
       const timer = setInterval(() => {
         setCountdown((prev) => {
           if (prev <= 1) {
@@ -121,57 +155,71 @@ export default function AddClientModal({
     setComment("");
     setStartAfterFirstUse(false);
     setDurationDays("");
+    setSelectedPresetId("none_manual");
+    setPaymentStatus("PAID");
+    setExtraInbounds([]);
     onClose();
   };
 
   const handleAddClick = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!xuiEmail) {
-      toast({ title: "Error", description: "Client Name is required", variant: "destructive" });
+    if (!mainInbound) {
+      toast({ title: "Choose an inbound", description: "The client needs an inbound to live on.", variant: "destructive" });
       return;
     }
+    if (!xuiEmail.trim()) {
+      toast({ title: "Name the client", description: "The client needs a name.", variant: "destructive" });
+      return;
+    }
+    if (/\s|\//.test(xuiEmail.trim())) {
+      toast({ title: "Check the name", description: "A client name can't contain spaces or slashes.", variant: "destructive" });
+      return;
+    }
+    setCountdown(3);
     setConfirmOpen(true);
   };
 
   const handleSubmit = async () => {
-    if (!inboundId) return;
+    if (!mainInbound) return;
 
     setLoading(true);
     try {
-      const submitData = {
-        inboundId: inboundId.toString(),
-        xuiEmail,
-        email: selectedCustomer?.email || null,
-        customerName: selectedCustomer?.name || null,
-        linkAction: isNewCustomer ? "create" : (selectedCustomer ? "link" : "skip"),
+      const typed = selectedCustomer?.name?.trim() ?? "";
+      const customer = isNewCustomer
+        ? { action: "create", ...(typed.includes("@") ? { email: typed } : { name: typed }) }
+        : selectedCustomer?.id
+          ? { action: "link", id: selectedCustomer.id }
+          : { action: "skip" };
+
+      await api.post("/admin/client/add", {
+        email: xuiEmail.trim(),
+        inboundIds: [mainInbound, ...extraInbounds.filter((id) => id !== mainInbound)],
+        enable: true,
         totalGB: parseFloat(totalGB) || 0,
-        expiryTime: expiryDate || null,
+        expiryTime: !startAfterFirstUse && expiryDate ? new Date(expiryDate).getTime() : 0,
+        startAfterFirstUseDays: startAfterFirstUse ? parseInt(durationDays) || 0 : 0,
         limitIp: parseInt(limitIp) || 0,
-        amountPaid: parseFloat(amountPaid) || 0,
-        paymentStatus,
         flow: flow === "none" ? "" : flow,
         comment,
-        startAfterFirstUse,
-        startAfterFirstUseDays: parseInt(durationDays) || 0,
-        enable: true,
-      };
-
-      await api.post("/admin/client/add", submitData);
+        customer,
+        payment: {
+          amountPaid: parseFloat(amountPaid) || 0,
+          paid: paymentStatus === "PAID",
+          presetId: selectedPresetId !== "none_manual" ? selectedPresetId : "",
+        },
+      });
 
       toast({
-        title: "Client Added",
-        description: `${xuiEmail} has been added successfully.`,
+        title: "Client created",
+        description: `${xuiEmail.trim()} is on the panel now.`,
       });
-      
+
       onSuccess();
       handleClose();
     } catch (err) {
-      const msg = axios.isAxiosError(err)
-        ? err.response?.data?.message || err.response?.data?.msg || err.message
-        : "Failed to add client";
       toast({
-        title: "Error",
-        description: msg,
+        title: "Could not create the client",
+        description: apiError(err, "Failed to add client"),
         variant: "destructive",
       });
     } finally {
@@ -179,18 +227,164 @@ export default function AddClientModal({
     }
   };
 
+  const extraNames = otherInbounds.filter((ib) => extraInbounds.includes(ib.id)).map((ib) => ib.remark);
+  const customerText = selectedCustomer?.name || selectedCustomer?.email;
+  const endText = startAfterFirstUse
+    ? `${parseInt(durationDays) || 0} days from first connection`
+    : expiryDate
+      ? new Date(expiryDate).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
+      : "No end date";
+
   return (
     <Dialog open={open} onOpenChange={handleClose}>
-      <DialogContent className="sm:max-w-[425px]">
-        <DialogHeader>
-          <DialogTitle>Add New Client</DialogTitle>
+      <DialogContent className="outline-none flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl border-border bg-card p-0 sm:max-w-[540px]">
+        <DialogHeader className="gap-1 border-b px-5 pb-4 pr-12 pt-5 text-left">
+          <DialogTitle className="text-base leading-snug">New client</DialogTitle>
+          <DialogDescription className="text-[13px]">
+            Adds a VPN client to the panel. Pick a customer to record its first payment.
+          </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 pt-4 pb-0">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Customer Link</Label>
-              <CustomerSearch 
+        {/* Not a <form>: the customer picker's trigger is a plain button and would submit it. */}
+        <div className="min-h-0 flex-1 divide-y overflow-y-auto px-5">
+          <Section title="Client">
+            {inbounds.length > 0 && (
+              <Field id="add-inbound" label="Inbound" hint="The server entry the client connects through.">
+                <Select value={mainInbound ? String(mainInbound) : ""} onValueChange={chooseMainInbound}>
+                  <SelectTrigger id="add-inbound" className="w-full" aria-describedby="add-inbound-hint">
+                    <SelectValue placeholder="Choose an inbound" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {inbounds.map((ib) => (
+                      <SelectItem key={ib.id} value={String(ib.id)}>
+                        {ib.remark}
+                        <span className="text-muted-foreground">{protocolName(ib.protocol)}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+            )}
+
+            <Field id="xuiEmail" label="Name" hint="Shown on the panel and in the usage page. No spaces or slashes.">
+              <Input
+                id="xuiEmail"
+                value={xuiEmail}
+                onChange={(e) => setXuiEmail(e.target.value)}
+                placeholder="e.g. chamara-phone"
+                autoComplete="off"
+                required
+                aria-describedby="xuiEmail-hint"
+              />
+            </Field>
+
+            {otherInbounds.length > 0 && (
+              <fieldset className="grid gap-2">
+                <legend className="mb-2 text-[13px] font-medium">
+                  Also add to <span className="font-normal text-muted-foreground">(optional)</span>
+                </legend>
+                <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
+                  {otherInbounds.map((ib) => (
+                    <label key={ib.id} className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-md text-sm">
+                      <Checkbox
+                        checked={extraInbounds.includes(ib.id)}
+                        onCheckedChange={(checked) =>
+                          setExtraInbounds((prev) => checked ? [...prev, ib.id] : prev.filter((id) => id !== ib.id))
+                        }
+                      />
+                      <span className="min-w-0 truncate">{ib.remark}</span>
+                      <span className="shrink-0 text-xs text-muted-foreground">{protocolName(ib.protocol)}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+            )}
+          </Section>
+
+          <Section title="Plan" description="Pick a saved plan to fill these in, or enter them yourself.">
+            <Field id="add-plan" label="Saved plan">
+              <Select value={selectedPresetId} onValueChange={choosePreset}>
+                <SelectTrigger id="add-plan" className="w-full">
+                  <SelectValue placeholder="None, enter by hand" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none_manual">None, enter by hand</SelectItem>
+                  {presets.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      {p.name}
+                      <span className="text-muted-foreground">{p.quotaGB} GB, {p.days} days</span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </Field>
+
+            <div className="grid grid-cols-2 gap-3">
+              <Field id="totalGB" label="Data limit (GB)" hint="0 or empty for no limit.">
+                <Input
+                  id="totalGB"
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step="0.01"
+                  value={totalGB}
+                  onChange={(e) => setTotalGB(e.target.value)}
+                  placeholder="e.g. 100"
+                  aria-describedby="totalGB-hint"
+                />
+              </Field>
+              <Field id="limitIp" label="Devices at once" hint="0 or empty for no limit.">
+                <Input
+                  id="limitIp"
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  value={limitIp}
+                  onChange={(e) => setLimitIp(e.target.value)}
+                  placeholder="e.g. 2"
+                  aria-describedby="limitIp-hint"
+                />
+              </Field>
+            </div>
+
+            <ToggleRow
+              id="add-first-use"
+              label="Start on first connection"
+              hint="The days count from the client's first connection instead of a fixed date."
+              checked={startAfterFirstUse}
+              onCheckedChange={setStartAfterFirstUse}
+            />
+
+            {startAfterFirstUse ? (
+              <Field id="durationDays" label="Days" hint="How long the plan lasts once it starts.">
+                <Input
+                  id="durationDays"
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  value={durationDays}
+                  onChange={(e) => setDurationDays(e.target.value)}
+                  placeholder="e.g. 30"
+                  aria-describedby="durationDays-hint"
+                />
+              </Field>
+            ) : (
+              <Field id="expiryDate" label="End date" hint="Leave empty for no end date.">
+                <Input
+                  id="expiryDate"
+                  type="datetime-local"
+                  value={expiryDate}
+                  onChange={(e) => setExpiryDate(e.target.value)}
+                  aria-describedby="expiryDate-hint"
+                />
+              </Field>
+            )}
+          </Section>
+
+          <Section title="Customer and payment">
+            <div className="grid gap-1.5">
+              <Label className="text-[13px]">Customer</Label>
+              <CustomerSearch
                 onSelect={(customer, isNew, name) => {
                   if (isNew) {
                     setSelectedCustomer({ name });
@@ -200,222 +394,109 @@ export default function AddClientModal({
                     setIsNewCustomer(false);
                   }
                 }}
-                placeholder="Search or create customer..."
+                placeholder="Search or add a customer"
               />
-            </div>
-            <div className="space-y-1.5">
-              <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1 flex items-center gap-1.5">
-                <Package className="h-3 w-3 text-orange-500" />
-                Select Plan (Preset)
-              </Label>
-              <Select value={selectedPresetId} onValueChange={setSelectedPresetId}>
-                <SelectTrigger className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10">
-                  <SelectValue placeholder="Manual Entry (No Plan)" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none_manual">None (Manual Entry)</SelectItem>
-                  {presets.map((p) => (
-                    <SelectItem key={p.id} value={p.id}>
-                      {p.name} ({p.quotaGB}GB)
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="xuiEmail" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Client Name</Label>
-            <Input
-              id="xuiEmail"
-              value={xuiEmail}
-              onChange={(e) => setXuiEmail(e.target.value)}
-              placeholder="e.g. John Doe"
-              required
-              className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5 min-w-0">
-              <Label htmlFor="totalGB" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Total GB (0 = ∞)</Label>
-              <Input
-                id="totalGB"
-                type="number"
-                step="0.01"
-                value={totalGB}
-                onChange={(e) => setTotalGB(e.target.value)}
-                placeholder="e.g. 100"
-                className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10 w-full"
-              />
-            </div>
-            <div className="space-y-1.5 min-w-0">
-              <Label htmlFor="limitIp" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">IP Limit (0 = ∞)</Label>
-              <Input
-                id="limitIp"
-                type="number"
-                value={limitIp}
-                onChange={(e) => setLimitIp(e.target.value)}
-                placeholder="e.g. 2"
-                className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10 w-full"
-              />
-            </div>
-          </div>
-
-          <div className="space-y-4 rounded-xl border border-dashed p-4 bg-muted/30 border-border/60">
-            <div className="flex items-center justify-between">
-              <div className="space-y-0.5">
-                <Label className="text-sm font-bold">Start after first use</Label>
-                <p className="text-[10px] text-muted-foreground leading-tight">
-                  Activation starts only when the client first connects
-                </p>
-              </div>
-              <Switch 
-                checked={startAfterFirstUse} 
-                onCheckedChange={setStartAfterFirstUse}
-                className="data-[state=checked]:bg-orange-500"
-              />
+              <p className="text-xs text-muted-foreground">Optional. Without one, no payment is saved and the client can&apos;t be renewed until you link one.</p>
             </div>
 
-            {startAfterFirstUse ? (
-              <div className="space-y-1.5 pt-3 border-t border-dashed border-border/40">
-                <Label htmlFor="durationDays" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Duration (Days)</Label>
+            <div className="grid grid-cols-2 gap-3">
+              <Field id="amountPaid" label="Amount (LKR)">
                 <Input
-                  id="durationDays"
+                  id="amountPaid"
                   type="number"
-                  value={durationDays}
-                  onChange={(e) => setDurationDays(e.target.value)}
-                  placeholder="e.g. 30"
-                  className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
+                  inputMode="decimal"
+                  min={0}
+                  value={amountPaid}
+                  onChange={(e) => setAmountPaid(e.target.value)}
+                  placeholder="0"
                 />
-              </div>
-            ) : (
-              <div className="space-y-1.5 pt-3 border-t border-dashed border-border/40">
-                <Label htmlFor="expiryDate" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Expiry Date</Label>
-                <Input
-                  id="expiryDate"
-                  type="datetime-local"
-                  value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
-                  className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
-                />
-              </div>
-            )}
-          </div>
+              </Field>
+              <Field id="add-payment-status" label="Payment">
+                <Select value={paymentStatus} onValueChange={setPaymentStatus}>
+                  <SelectTrigger id="add-payment-status" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="PAID">Paid</SelectItem>
+                    <SelectItem value="UNPAID">Not paid yet</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+            </div>
+          </Section>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5 min-w-0">
-              <Label htmlFor="flow" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Flow</Label>
-              <Select value={flow} onValueChange={setFlow}>
-                <SelectTrigger id="flow" className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10 w-full overflow-hidden">
-                  <SelectValue placeholder="None" className="truncate" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">None</SelectItem>
-                  {protocol === "vless" && (
-                    <>
+          <Section title="Extra">
+            <div className={cn("grid gap-3", mainProtocol === "vless" && "sm:grid-cols-2")}>
+              {mainProtocol === "vless" && (
+                <Field id="flow" label="Flow" hint="For VLESS only. Leave as none if unsure.">
+                  <Select value={flow} onValueChange={setFlow}>
+                    <SelectTrigger id="flow" className="w-full overflow-hidden" aria-describedby="flow-hint">
+                      <SelectValue placeholder="None" className="truncate" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">None</SelectItem>
                       <SelectItem value="xtls-rprx-vision">xtls-rprx-vision</SelectItem>
                       <SelectItem value="xtls-rprx-vision-udp443">xtls-rprx-vision-udp443</SelectItem>
-                    </>
-                  )}
-                </SelectContent>
-              </Select>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              )}
+              <Field id="comment" label="Comment" hint="Only you see this.">
+                <Input
+                  id="comment"
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  placeholder="e.g. Office laptop"
+                  aria-describedby="comment-hint"
+                />
+              </Field>
             </div>
-            <div className="space-y-1.5 min-w-0">
-              <Label htmlFor="comment" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Comment</Label>
-              <Input
-                id="comment"
-                value={comment}
-                onChange={(e) => setComment(e.target.value)}
-                placeholder="Internal notes"
-                className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10 w-full"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5 min-w-0">
-              <Label htmlFor="amountPaid" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Amount Paid (LKR)</Label>
-              <Input
-                id="amountPaid"
-                type="number"
-                value={amountPaid}
-                onChange={(e) => setAmountPaid(e.target.value)}
-                placeholder="0"
-                className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10 w-full"
-              />
-            </div>
-            <div className="space-y-1.5 min-w-0">
-              <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Payment Status</Label>
-              <Select value={paymentStatus} onValueChange={setPaymentStatus}>
-                <SelectTrigger className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10 w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="PAID">Paid</SelectItem>
-                  <SelectItem value="UNPAID">Unpaid</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-
-          <DialogFooter className="grid grid-cols-2 gap-2 pt-4 sm:flex sm:flex-row sm:justify-end">
-            <Button type="button" variant="outline" onClick={handleClose} disabled={loading} className="w-full sm:w-auto h-9">
-              Cancel
-            </Button>
-            <Button onClick={handleAddClick} disabled={loading} className="w-full sm:w-auto h-9 bg-orange-500 hover:bg-orange-600 text-white">
-              Add Client
-            </Button>
-          </DialogFooter>
+          </Section>
         </div>
+
+        <DialogFooter className="grid grid-cols-2 gap-2 border-t px-5 py-3 sm:flex sm:justify-end">
+          <Button type="button" variant="outline" onClick={handleClose} disabled={loading}>
+            Cancel
+          </Button>
+          <Button type="button" onClick={handleAddClick} disabled={loading || !mainInbound}>
+            {loading && <Loader2 className="animate-spin" />}
+            Review and create
+          </Button>
+        </DialogFooter>
       </DialogContent>
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent className="sm:max-w-[400px]">
-          <AlertDialogHeader className="flex flex-col items-center">
-            <AlertDialogTitle className="flex items-center gap-2 text-orange-600">
-              <Plus className="h-5 w-5" />
-              Confirm New Client?
-            </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="pt-2 text-center space-y-2">
-                <p>
-                  Please review the client details before creation.
-                </p>
-                <div className="bg-muted/50 p-3 rounded-lg text-[13px] border border-dashed text-left w-full">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Name:</span>
-                    <span className="font-semibold truncate ml-2 text-foreground">{xuiEmail}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Customer:</span>
-                    <span className="font-semibold truncate ml-2 text-foreground">{selectedCustomer?.name || selectedCustomer?.email || "No Link"}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Quota:</span>
-                    <span className="font-semibold text-foreground">{totalGB ? `${totalGB} GB` : "Unlimited"}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Expiry:</span>
-                    <span className="font-semibold text-foreground text-right">
-                      {startAfterFirstUse ? `${durationDays} Days (After use)` : (expiryDate ? new Date(expiryDate).toLocaleDateString() : "Unlimited")}
-                    </span>
-                  </div>
-                  <div className="flex justify-between pt-1.5 border-t border-dashed border-border/40 mt-1.5">
-                    <span className="text-muted-foreground">Payment:</span>
-                    <span className={`font-black text-[14px] ${paymentStatus === "PAID" ? "text-emerald-600" : "text-orange-600"}`}>
-                      LKR {amountPaid || "0"} ({paymentStatus})
-                    </span>
-                  </div>
-                </div>
-                <p className="text-xs text-muted-foreground pt-1">
-                  This will create the client in the VPN panel immediately.
-                </p>
-              </div>
+        <AlertDialogContent className="gap-5 rounded-xl border-border bg-card sm:max-w-[440px]">
+          <AlertDialogHeader className="gap-1 text-left">
+            <AlertDialogTitle className="text-base">Create {xuiEmail.trim()}?</AlertDialogTitle>
+            <AlertDialogDescription className="text-[13px]">
+              The client goes live on the panel straight away. Check the details first.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
-            <AlertDialogCancel disabled={loading} className="rounded-md">Cancel</AlertDialogCancel>
+
+          <dl className="divide-y rounded-lg border text-[13px]">
+            <Row label="Inbound" value={[main?.remark ?? `#${mainInbound}`, ...extraNames].join(", ")} />
+            <Row label="Customer" value={customerText ? `${customerText}${isNewCustomer ? " (new)" : ""}` : "None"} />
+            <Row label="Data limit" value={parseFloat(totalGB) > 0 ? `${totalGB} GB` : "No limit"} />
+            <Row label="Devices" value={parseInt(limitIp) > 0 ? `${parseInt(limitIp)} at once` : "No limit"} />
+            <Row label="Ends" value={endText} />
+            <Row
+              label="Payment"
+              value={
+                customerText ? (
+                  <span className="inline-flex items-center gap-2">
+                    <span className="tabular-nums">{formatMoney(parseFloat(amountPaid) || 0)}</span>
+                    <Pill tone={paymentStatus === "PAID" ? "good" : "warn"}>{paymentStatus === "PAID" ? "Paid" : "Not paid"}</Pill>
+                  </span>
+                ) : (
+                  <span className="font-normal text-muted-foreground">Not saved, no customer</span>
+                )
+              }
+            />
+          </dl>
+
+          <AlertDialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+            <AlertDialogCancel disabled={loading}>Back</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
@@ -423,19 +504,67 @@ export default function AddClientModal({
                 setConfirmOpen(false);
               }}
               disabled={loading || countdown > 0}
-              className="bg-orange-500 hover:bg-orange-600 text-white min-w-[140px] transition-all rounded-md"
+              className="min-w-[132px]"
             >
               {loading ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                <Loader2 className="animate-spin" />
               ) : countdown > 0 ? (
-                `Add (${countdown}s)`
+                <span className="tabular-nums">Create ({countdown}s)</span>
               ) : (
-                "Confirm Creation"
+                "Create client"
               )}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </Dialog>
+  );
+}
+
+function protocolName(p: string) {
+  const known: Record<string, string> = { vless: "VLESS", vmess: "VMess", trojan: "Trojan", shadowsocks: "Shadowsocks", wireguard: "WireGuard", hysteria: "Hysteria", hysteria2: "Hysteria2" };
+  return known[p.toLowerCase()] ?? p;
+}
+
+function Section({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
+  return (
+    <section className="grid gap-4 py-5">
+      <div>
+        <h3 className="text-sm font-semibold">{title}</h3>
+        {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="grid min-w-0 content-start gap-1.5">
+      <Label htmlFor={id} className="text-[13px]">{label}</Label>
+      {children}
+      {hint && <p id={`${id}-hint`} className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+function ToggleRow({ id, label, hint, checked, onCheckedChange }: { id: string; label: string; hint: string; checked: boolean; onCheckedChange: (v: boolean) => void }) {
+  return (
+    <div className="flex items-start justify-between gap-4">
+      <div className="min-w-0">
+        <Label htmlFor={id} className="text-[13px]">{label}</Label>
+        <p id={`${id}-hint`} className="mt-1 text-xs text-muted-foreground">{hint}</p>
+      </div>
+      <Switch id={id} checked={checked} onCheckedChange={onCheckedChange} aria-describedby={`${id}-hint`} className="mt-0.5" />
+    </div>
+  );
+}
+
+function Row({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 px-3 py-2">
+      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 truncate text-right font-medium">{value}</dd>
+    </div>
   );
 }

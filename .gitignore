@@ -38,5 +38,6 @@ Thumbs.db
 
 # project specific
 /3x-ui-main
+/refweb
 prisma/migrations_temp*
 *.json.bak
