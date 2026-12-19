@@ -1,9 +1,15 @@
+# IMAGE_TAG picks the release (sha-<commit> from the Prod workflow); deploy/deploy.sh sets it.
 services:
   db:
     image: postgres:16-alpine
     container_name: nextunelk-db
     restart: unless-stopped
     env_file: .env.nextunelk.prod
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     volumes:
       - nextune_db_data:/var/lib/postgresql/data
     # Port 5432 is now INTERNAL only. No 'ports' mapping to VPS.
@@ -11,27 +17,29 @@ services:
       - nextune_network
 
   server:
-    image: ghcr.io/ishanardithya/nextunelk/nextunelk-server:latest
+    image: ghcr.io/ishanardithya/nextunelk/nextunelk-server:${IMAGE_TAG:-latest}
     container_name: nextunelk-server
     restart: unless-stopped
     env_file: .env.nextunelk.prod
     ports:
-      - "8001:8001" # Exposing the API port specifically
+      - "8001:8001" # the host's reverse proxy sends /api here
     volumes:
-      - ~/logs/prod:/app/logs
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     networks:
       - nextune_network
 
   client:
-    image: ghcr.io/ishanardithya/nextunelk/nextunelk-client:latest
+    image: ghcr.io/ishanardithya/nextunelk/nextunelk-client:${IMAGE_TAG:-latest}
     container_name: nextunelk-client
     restart: unless-stopped
     ports:
       - "3006:3000"
+    depends_on:
+      - server
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro

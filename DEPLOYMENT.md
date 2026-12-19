@@ -6,7 +6,7 @@ This document is the complete reference for maintaining or deploying the Nextune
 - **Orchestration:** Docker Compose (Service-oriented)
 - **Networking:** Private Bridge Network (`nextune_network`) - no public DB exposure.
 - **Server User:** `deploy` (Dedicated non-root user with Docker permissions).
-- **CI/CD:** GitHub Actions: Build → Push to GHCR → Deploy via SSH.
+- **CI/CD:** GitHub Actions: Test → Build → Push to GHCR → Back up the database → Deploy via SSH → Health check, with automatic rollback (section 4).
 - **Backups:** Automated every 12 hours to Cloudflare R2 (S3-compatible).
 
 ## 2. Server-Side Setup (New VPS)
@@ -34,6 +34,8 @@ sudo usermod -aG sudo deploy
 ### 2.3 Folder Structure
 All application files reside in the `deploy` user's home directory:
 - `/home/deploy/nextunelk/docker-compose.yml` (Auto-synced by GitHub)
+- `/home/deploy/nextunelk/deploy/deploy.sh` (Auto-synced by GitHub; runs each deploy)
+- `/home/deploy/nextunelk/.deployed-tag` (Written by `deploy.sh`: the release that is live)
 - `/home/deploy/nextunelk/.env.nextunelk.prod` (Manual setup required)
 - `/home/deploy/nextunelk/backup.sh` (Manual setup required)
 
@@ -43,10 +45,17 @@ All application files reside in the `deploy` user's home directory:
 Create this file at `/home/deploy/nextunelk/.env.nextunelk.prod`.
 
 ```bash
-# --- Server Config ---
-PORT=8001
-NODE_ENV=production
-TRUST_PROXY=true
+# --- API server (Laravel for Go) ---
+APP_NAME=Nextune
+APP_ENV=production
+APP_URL=https://app.nextune.live
+# Generate with: docker run --rm ghcr.io/<owner>/nextunelk/nextunelk-server ./app key:generate --show
+APP_KEY=base64:...
+SERVER_PORT=8001
+SESSION_DRIVER=database
+CACHE_STORE=database
+# Optional: comma-separated proxy IPs/CIDRs. Defaults to private networks.
+TRUSTED_PROXIES=
 
 # --- Database (Docker Internal) ---
 POSTGRES_USER=admin_db_user
@@ -54,22 +63,20 @@ POSTGRES_PASSWORD=secure_db_password
 POSTGRES_DB=nextunedb
 
 # --- Database (App Connection) ---
-DATABASE_URL="postgresql://admin_db_user:secure_db_password@db:5432/nextunedb?schema=public"
-
-# --- Public URLs ---
-FRONTEND_URL=https://app.nextune.live
-BETTER_AUTH_URL=https://app.nextune.live/api/auth
-
-# --- Authentication ---
-BETTER_AUTH_SECRET=base64_secret_here
+DATABASE_URL=postgres://admin_db_user:secure_db_password@db:5432/nextunedb?sslmode=disable
 
 # --- Admin Setup (Initial Seed) ---
 DEFAULT_ADMIN_EMAIL=admin@domain.com
 DEFAULT_ADMIN_PASSWORD=admin_password
 
-# --- XUI Panel ---
+# --- XUI Panel (3x-ui v3.12+; token from Settings → Security → API Tokens) ---
 XUI_WEB_URL=https://xui-url.com:2002/path
 XUI_API_TOKEN=api_token_from_panel_settings
+XUI_TIMEOUT=15
+SYNC_INTERVAL_SECONDS=300
+# The public usage page finds a client by its private link (subscription ID);
+# set to false to stop it also accepting the client's panel email.
+USAGE_NAME_LOOKUP=true
 
 # --- Cloudflare R2 Backups ---
 R2_ACCESS_KEY_ID=access_key
@@ -78,17 +85,96 @@ R2_ACCOUNT_ID=account_id
 R2_BUCKET_NAME=nextunelk-backups
 ```
 
-## 4. GitHub Actions Secrets
-Configure the following secrets in GitHub Repository Settings → Secrets and Variables → Actions:
+### 3.2 Moving from the Node backend
+
+The Go server starts from the old env file as it is: it reads `FRONTEND_URL` as `APP_URL`, `PORT` as `SERVER_PORT`, derives `APP_KEY` from `BETTER_AUTH_SECRET`, and drops Prisma's `?schema=public` from `DATABASE_URL`. Switch to the new names above when convenient.
+
+On its first start the container runs `./app migrate --force`, which:
+- converts the Prisma enum columns to text with check constraints, keeping every row,
+- copies the better-auth admins into the new `users` table. Their old passwords keep working and are re-hashed with bcrypt on first sign-in,
+- adds the `sessions` and `cache` tables,
+- adds the `client_links` table (one row per panel client, keyed by the panel's record ID) and `payments.client_link_id` / `payments.client_email`. The old `services` table and its rows are left untouched.
+
+The first panel sync after the deploy (the server runs one at start-up) copies each old `services` customer onto the new link of its client, matching by credential and then by name, and ties each payment of a customer with a single client to that client. It runs once, and only adds: nothing is deleted, and `services` stays as it was. Afterwards the Clients page lists anything it couldn't decide (a client that had several customers, or a customer whose client is gone) for you to link by hand.
+
+To preview it before deploying, run the new image against a throwaway copy of the database. The dry run only reads the panel; it changes nothing there or in the copy's source:
+
+```bash
+cd ~/nextunelk
+RELEASE=sha-1a2b3c4   # the release about to be deployed
+IMAGE=ghcr.io/ishanardithya/nextunelk/nextunelk-server:$RELEASE
+# 1. Copy the live database into links_preview.
+docker exec nextunelk-db sh -c 'createdb -U "$POSTGRES_USER" links_preview && pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" | psql -q -U "$POSTGRES_USER" links_preview'
+# 2. Migrate the copy and preview the link copy on it.
+PREVIEW_URL="$(grep '^DATABASE_URL=' .env.nextunelk.prod | cut -d= -f2- | sed -E 's#/[^/?]+(\?|$)#/links_preview\1#')"
+docker run --rm --network nextunelk_nextune_network --env-file .env.nextunelk.prod -e DATABASE_URL="$PREVIEW_URL" \
+  "$IMAGE" sh -c './app migrate --force && ./app links:copy --dry-run'
+# 3. Drop the copy.
+docker exec nextunelk-db sh -c 'dropdb -U "$POSTGRES_USER" links_preview'
+```
+
+After the deploy, `./app links:copy --dry-run` (inside the server container) shows the same report again, and `links:copy --force` fills in customers on links that still have none; it never replaces one that is set.
+
+The old `user`, `account`, `session` and `verification` tables are left in place. Drop them once you have signed in on the new version.
+
+Everyone is signed out by the switch (sessions aren't carried over). Take a backup (section 6) before the first deploy.
+
+### 3.3 Routing
+
+The host's reverse proxy must send `/api/*` to the server container (port 8001) and everything else to the client (port 3006), keeping the original `Host` header. The dashboard and API share one origin, so the session cookie stays first-party.
+
+### 3.4 Setup guides
+
+The setup guides (devices, apps, downloads, steps, screenshots and common problems) live in the database and are edited under **Setup guides** in the admin. The first `migrate` after this release creates their tables and fills them with the guides the site had before.
+
+The client container fetches them from `API_INTERNAL_URL` (`http://server:8001`) and keeps them in Next's cache for up to a day. Saving in the admin clears that cache at once, so changes show straight away; if the API is briefly down, visitors still get the cached guides. Uploaded logos and screenshots are stored in the database, so they are covered by the normal database backup.
+
+## 4. CI/CD
+
+### 4.1 What runs when
+
+| Workflow | Runs on | Does |
+| :--- | :--- | :--- |
+| `CI` (`.github/workflows/ci.yml`) | every pull request, every push to `dev` | Server: `gofmt` check, `go vet`, `go test` against a throwaway PostgreSQL. Client: `npm ci`, type check, ESLint, `next build`, then the Playwright tests against that build (all API calls mocked, so no panel or database is touched). Pull requests also check that both Docker images build. |
+| `Prod` (`.github/workflows/prod.yml`) | every push to `main`, or by hand | Runs CI first and stops if it fails. Builds both images (with a layer cache) and pushes them as `sha-<commit>` and `latest`. Then deploys that exact `sha-<commit>` release with `deploy/deploy.sh`. |
+
+Only one deploy runs at a time; a second push waits for the first to finish.
+
+### 4.2 What a deploy does on the VPS (`deploy/deploy.sh`)
+
+1. Backs up the database to `~/backups/pre-deploy_<release>_<time>.sql.gz` (the server migrates on start, so every deploy has a restore point). It keeps the ten newest. If the backup fails, nothing is deployed.
+2. Pulls the new images and starts them (`IMAGE_TAG=<release> docker compose up -d`).
+3. Waits up to three minutes for both containers to report healthy (the server's `/up`, the client's `/usage`).
+4. Healthy: writes the release to `.deployed-tag` and removes unused images. Not healthy: prints the logs, starts the previous release again and marks the run as failed.
+
+Database migrations only move forward. Rolling the images back does not undo a migration; if a release changed the database and must be undone, restore the pre-deploy backup (section 7, Step 3) after rolling back.
+
+### 4.3 Going back to an earlier release
+
+In GitHub: **Actions → Prod → Run workflow**, and set **release** to the tag to go back to (for example `sha-1a2b3c4`; every run's summary shows its release). It skips the tests and the build and deploys that release with the same backup and health checks.
+
+On the VPS by hand, the same thing: `cd ~/nextunelk && IMAGE_TAG=sha-1a2b3c4 bash deploy/deploy.sh` (log in to `ghcr.io` first if the images are private).
+
+### 4.4 Secrets and settings
+
+Configure in GitHub Repository Settings → Secrets and Variables → Actions:
 
 | Secret Name | Description |
 | :--- | :--- |
 | `VPS_HOST` | Target server IP address |
 | `VPS_USER` | `deploy` |
 | `VPS_SSH_KEY` | Private SSH key for the deploy user |
-| `NEXT_PUBLIC_API_BASE_URL` | Frontend API endpoint |
-| `NEXT_PUBLIC_BETTER_AUTH_URL` | Frontend Auth endpoint |
+| `VPS_SSH_PASSPHRASE` | The passphrase of that key |
+| `NEXT_PUBLIC_API_BASE_URL` | Leave empty (the API is on the same origin under `/api`) |
 | `NEXT_PUBLIC_ADMIN_URI_PATH` | Secret admin URI path |
+
+SSH goes to port 2222.
+
+Optional: a repository **variable** (not a secret) `PUBLIC_URL`, for example `https://web.nextune.live`. When set, each deploy also checks `/api/health` and `/usage` through the public address, so a broken reverse proxy fails the run too.
+
+The deploy job uses a GitHub environment named `production`. GitHub creates it on the first run; add required reviewers to it (Settings → Environments) if a person should approve each deploy.
+
+`NEXT_PUBLIC_BETTER_AUTH_URL` is no longer used and can be deleted.
 
 ## 5. Database Management
 
@@ -162,6 +248,6 @@ zcat ~/restore/backup_file.sql.gz | docker exec -i nextunelk-db psql -U admin_db
 2. Install Docker and Rclone.
 3. Update GitHub Actions secrets with the new IP/Key.
 4. Manually place `.env.nextunelk.prod` and `backup.sh` in `~/nextunelk/`.
-5. Trigger GitHub deployment.
+5. Trigger GitHub deployment (Actions → Prod → Run workflow).
 6. Verify status with `docker compose ps`.
 7. Restore data from Cloudflare R2 if necessary.

@@ -1,58 +1,114 @@
 name: Prod
 
+# Every push to main is tested (the CI workflow), built into images tagged
+# sha-<commit> (and latest), and deployed to the VPS by deploy/deploy.sh, which
+# backs the database up first and rolls back by itself if the new release
+# isn't healthy.
+#
+# To go back to an earlier release by hand: Actions → Prod → Run workflow,
+# with "release" set to its tag (sha-<commit>, as listed in the run summaries).
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Deploy an existing release (sha-<commit>) instead of building this commit"
+        required: false
+        default: ""
+
+# One deploy at a time, and never cancel one halfway through.
+concurrency:
+  group: prod-deploy
+  cancel-in-progress: false
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_NAME: ${{ github.repository }}/nextunelk-server
-  IMAGE_NAME_CLIENT: ${{ github.repository }}/nextunelk-client
 
 jobs:
-  deploy:
+  ci:
+    if: inputs.release == ''
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build images
+    needs: ci
+    if: inputs.release == ''
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
-
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      # lowercase the image name
-      - name: Lowercase Image Name
+      - name: Image names and tag
+        id: meta
         run: |
-          echo "IMAGE_NAME=${IMAGE_NAME,,}" >> $GITHUB_ENV
-          echo "IMAGE_NAME_CLIENT=${IMAGE_NAME_CLIENT,,}" >> $GITHUB_ENV
+          repo="${GITHUB_REPOSITORY,,}"
+          {
+            echo "server=$REGISTRY/$repo/nextunelk-server"
+            echo "client=$REGISTRY/$repo/nextunelk-client"
+            echo "tag=sha-${GITHUB_SHA::7}"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Log in to the Container registry
-        uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push Server Docker image
-        uses: docker/build-push-action@v5
+      - name: Server image
+        uses: docker/build-push-action@v6
         with:
           context: ./server
           push: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          tags: |
+            ${{ steps.meta.outputs.server }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.server }}:latest
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,scope=server,mode=max
 
-      - name: Build and push Client Docker image
-        uses: docker/build-push-action@v5
+      - name: Client image
+        uses: docker/build-push-action@v6
         with:
           context: ./client
           push: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME_CLIENT }}:latest
+          tags: |
+            ${{ steps.meta.outputs.client }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.client }}:latest
+          cache-from: type=gha,scope=client
+          cache-to: type=gha,scope=client,mode=max
           build-args: |
             NEXT_PUBLIC_API_BASE_URL=${{ secrets.NEXT_PUBLIC_API_BASE_URL }}
-            NEXT_PUBLIC_BETTER_AUTH_URL=${{ secrets.NEXT_PUBLIC_BETTER_AUTH_URL }}
             NEXT_PUBLIC_ADMIN_URI_PATH=${{ secrets.NEXT_PUBLIC_ADMIN_URI_PATH }}
+            API_INTERNAL_URL=http://server:8001
 
-      - name: Copy docker-compose.yml to VPS
+  deploy:
+    name: Deploy
+    needs: build
+    # Runs after a build, or on its own when a release is given by hand.
+    if: ${{ !cancelled() && (needs.build.result == 'success' || (needs.build.result == 'skipped' && inputs.release != '')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      packages: read
+    env:
+      RELEASE: ${{ inputs.release != '' && inputs.release || needs.build.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the release name
+        run: |
+          [[ "$RELEASE" =~ ^(sha-[0-9a-f]{7,40}|latest)$ ]] || { echo "Not a release tag: $RELEASE"; exit 1; }
+
+      - name: Copy the stack files to the VPS
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.VPS_HOST }}
@@ -60,28 +116,39 @@ jobs:
           key: ${{ secrets.VPS_SSH_KEY }}
           passphrase: ${{ secrets.VPS_SSH_PASSPHRASE }}
           port: 2222
-          source: "docker-compose.yml"
+          source: "docker-compose.yml,deploy/deploy.sh"
           target: "~/nextunelk/"
+          strip_components: 0
 
-      - name: Deploy to VPS
+      - name: Deploy
         uses: appleboy/ssh-action@v1.0.3
+        env:
+          IMAGE_TAG: ${{ env.RELEASE }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           passphrase: ${{ secrets.VPS_SSH_PASSPHRASE }}
           port: 2222
-          script: |
-            echo "Logging into Registry..."
-            echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-            
-            cd ~/nextunelk/
-            
-            echo "Pulling latest images..."
-            docker compose pull
-            
-            echo "Deploying Production Stack..."
-            # --remove-orphans ensures old containers are cleaned up
-            docker compose up -d --remove-orphans
-            
-            echo "Production Deployment successful."
+          command_timeout: 15m
+          envs: IMAGE_TAG,GHCR_USER,GHCR_TOKEN
+          script: bash ~/nextunelk/deploy/deploy.sh
+
+      - name: Check the public site
+        if: vars.PUBLIC_URL != ''
+        run: |
+          for path in /api/health /usage; do
+            for attempt in 1 2 3 4 5 6; do
+              code="$(curl -s -o /dev/null -w '%{http_code}' "${{ vars.PUBLIC_URL }}$path" || true)"
+              [ "$code" = 200 ] && { echo "$path: 200"; break; }
+              [ "$attempt" = 6 ] && { echo "$path answered $code"; exit 1; }
+              sleep 5
+            done
+          done
+
+      - name: Summary
+        if: always()
+        run: |
+          echo "Release \`$RELEASE\` deploy: ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
