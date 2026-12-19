@@ -6,6 +6,7 @@ import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { isAxiosError } from "axios";
 import api from "@/lib/api";
+import { checkConnection, RETEST_AFTER_S, STALE_AFTER_MS, USUAL_PING, type Quality } from "@/lib/connection-check";
 import { Boat, WaveEdge } from "@/components/landing/sea-art";
 import { helpLine } from "@/lib/site";
 
@@ -91,6 +92,158 @@ const gb = (v: number) => `${Number(v.toFixed(1))} GB`;
 const fullDate = (value: string) =>
   new Date(value).toLocaleString("en-GB", { day: "numeric", month: "long", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
 
+// Where the used data went: one bar split into downloads and uploads, with
+// the amounts in a legend so nothing depends on telling the colours apart.
+function DataBreakdown({ download, upload }: { download: number; upload: number }) {
+  const sum = download + upload;
+  const parts = [
+    { key: "down", label: "Downloaded", value: download, swatch: "bg-sea-deep" },
+    { key: "up", label: "Uploaded", value: upload, swatch: "bg-sand" },
+  ];
+  const share = (v: number) => (sum > 0 ? Math.round((v / sum) * 100) : 0);
+
+  return (
+    <section aria-labelledby="breakdown-title" className="mt-8 border-t-2 border-rule pt-6">
+      <h2 id="breakdown-title" className="text-[19px] font-bold">
+        {sum > 0 ? `Where your ${gb(sum)} went` : "Nothing used yet"}
+      </h2>
+      {sum > 0 && (
+        <>
+          <div className="mt-4 flex h-3.5 gap-0.5" aria-hidden="true">
+            {parts
+              .filter((p) => p.value > 0)
+              .map((p) => (
+                <div
+                  key={p.key}
+                  title={`${p.label}: ${gb(p.value)} (${share(p.value)}%)`}
+                  className={`${p.swatch} h-full min-w-1 rounded-[4px]`}
+                  style={{ flexGrow: p.value, flexBasis: 0 }}
+                />
+              ))}
+          </div>
+          <dl className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-x-8 gap-y-4">
+            {parts.map((p) => (
+              <div key={p.key} className="flex gap-3">
+                <span className={`mt-1.5 h-3 w-3 shrink-0 rounded-[3px] ${p.swatch}`} aria-hidden="true" />
+                <div>
+                  <dt className="text-[15px] text-ink/70">{p.label}</dt>
+                  <dd className="text-[24px] leading-tight font-bold tracking-[-0.02em]">
+                    {gb(p.value)} <span className="text-[16px] font-semibold text-ink/70">{share(p.value)}%</span>
+                  </dd>
+                </div>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
+    </section>
+  );
+}
+
+// The server tile: the panel's own status first, then how the visitor's
+// connection to the server measured from their browser.
+// Seconds until the given time, ticking once a second while it's ahead.
+function useSecondsUntil(at: number): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (at <= Date.now()) return;
+    const t = setInterval(() => {
+      setNow(Date.now());
+      if (Date.now() >= at) clearInterval(t);
+    }, 1000);
+    return () => clearInterval(t);
+  }, [at]);
+  return Math.max(0, Math.ceil((at - now) / 1000));
+}
+
+function ConnectionTile({
+  serverStatus,
+  quality,
+  testing,
+  limited,
+  nextTestAt,
+  onRetest,
+}: {
+  serverStatus: DashboardData["server_status"];
+  quality: Quality | null;
+  testing: boolean;
+  limited: boolean;
+  nextTestAt: number;
+  onRetest: () => void;
+}) {
+  const wait = useSecondsUntil(nextTestAt);
+  const serverDown = serverStatus !== "Online";
+  const amber = "bg-[#d48a00]";
+  const red = "bg-coral";
+  const green = "bg-[#14845f]";
+
+  let dot = serverDot[serverStatus] ?? "bg-ink/30";
+  let title = serverDown ? serverStatus : "Running";
+  let detail = serverDown ? "We're on it. Try again soon." : "No problems right now";
+  let hint: string | null = null;
+
+  if (!serverDown && testing) {
+    detail = "Testing your connection...";
+  } else if (!serverDown && limited) {
+    detail = "Too many tests from your connection. The server is fine; try again in a minute.";
+  } else if (!serverDown && quality) {
+    const q = quality;
+    const usual = `usually ${USUAL_PING}`;
+    if (q.verdict === "good") {
+      dot = green;
+      detail = `No problems right now. Ping ${q.ping} ms.`;
+    } else {
+      hint = "This can also be your Wi-Fi or mobile network. Test again in a few minutes.";
+      if (q.verdict === "slower") {
+        dot = amber; title = "A bit slow";
+        detail = `Ping ${q.ping} ms, ${usual}. Pages may take a little longer.`;
+      } else if (q.verdict === "slow") {
+        dot = red; title = "Slow right now";
+        detail = `Ping ${q.ping} ms, ${usual}. Browsing and video will feel slow.`;
+      } else if (q.verdict === "unstable") {
+        dot = amber; title = "Unstable";
+        detail = q.lost > 0
+          ? `${q.lost} of ${q.sent} checks didn't come back, and ping jumps between ${q.low} and ${q.high} ms. Calls may stutter.`
+          : `Ping jumps between ${q.low} and ${q.high} ms. Calls and games may stutter.`;
+      } else {
+        dot = red; title = "Losing data";
+        detail = q.ping === null
+          ? "None of our checks came back. You may be offline."
+          : `${q.lost} of ${q.sent} checks didn't come back. Expect drops and buffering.`;
+      }
+    }
+  }
+
+  return (
+    <div className="rounded-2xl bg-foam p-5" aria-live="polite">
+      <dt className="text-[15px] text-ink/70">Server</dt>
+      <dd className="mt-1 flex items-center gap-2 text-[22px] leading-tight font-bold">
+        {testing && !serverDown ? (
+          <Loader2 size={16} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        ) : (
+          <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} />
+        )}
+        {title}
+      </dd>
+      <dd className="mt-1 text-[15px]">{detail}</dd>
+      {hint && <dd className="mt-2 text-[15px] text-ink/70">{hint}</dd>}
+      {!serverDown && !testing && (quality || limited) && (
+        <dd className="mt-3">
+          <button
+            type="button"
+            onClick={onRetest}
+            disabled={wait > 0}
+            className="inline-flex items-center gap-1.5 text-[15px] font-semibold text-ink-deep underline underline-offset-4 hover:text-sea-deep focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-coral disabled:cursor-not-allowed disabled:text-ink/70 disabled:no-underline"
+          >
+            <RefreshCw size={14} aria-hidden="true" />
+            {wait > 0 ? `Test again in ${wait}s` : "Test again"}
+          </button>
+        </dd>
+      )}
+    </div>
+  );
+}
+
 // ─── Main Component ──────────────────────────────────────────────────────────
 
 function UsageDashboardInner() {
@@ -111,6 +264,33 @@ function UsageDashboardInner() {
   const [linkKey, setLinkKey] = useState<string | null>(null);
   const animationRef = useRef<NodeJS.Timeout | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [quality, setQuality] = useState<Quality | null>(null);
+  const [testing, setTesting] = useState(false);
+  // When the next test may start: after the cooldown, or when the server's
+  // limit lifts. limited says which.
+  const [nextTestAt, setNextTestAt] = useState(0);
+  const [limited, setLimited] = useState(false);
+  const testRef = useRef<AbortController | null>(null);
+  const testedAt = useRef(0);
+
+  const testConnection = async () => {
+    testRef.current?.abort();
+    const ctl = new AbortController();
+    testRef.current = ctl;
+    setTesting(true);
+    const result = await checkConnection(ctl.signal);
+    if (ctl.signal.aborted) return;
+    setTesting(false);
+    if (result && "limited" in result) {
+      setLimited(true);
+      setNextTestAt(Date.now() + result.limited * 1000);
+      return;
+    }
+    testedAt.current = Date.now();
+    setLimited(false);
+    setQuality(result);
+    setNextTestAt(Date.now() + RETEST_AFTER_S * 1000);
+  };
 
   useEffect(() => {
     if (!isSubmitted || !lastCheckedTime) return;
@@ -121,7 +301,10 @@ function UsageDashboardInner() {
   }, [isSubmitted, lastCheckedTime]);
 
   useEffect(() => {
-    return () => { if (animationRef.current) clearInterval(animationRef.current); };
+    return () => {
+      if (animationRef.current) clearInterval(animationRef.current);
+      testRef.current?.abort();
+    };
   }, []);
 
   const shakeInput = () => {
@@ -139,6 +322,10 @@ function UsageDashboardInner() {
   };
 
   const animateCounter = (target: number) => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setDisplayedUsed(target);
+      return;
+    }
     setIsAnimating(true);
     const steps = 55;
     const stepDuration = 1100 / steps;
@@ -246,6 +433,7 @@ function UsageDashboardInner() {
         localStorage.removeItem(LINK_KEY);
       }
       animateCounter(Number(apiUser.quota.totalUsed));
+      if (Date.now() - testedAt.current > STALE_AFTER_MS && Date.now() >= nextTestAt) void testConnection();
     } catch (error: unknown) {
       const status = isAxiosError(error) ? error.response?.status : undefined;
       if (status === 404) notFound();
@@ -304,18 +492,15 @@ function UsageDashboardInner() {
           <div className="flex gap-2">
             <label className="flex h-14 min-w-0 flex-1 items-center rounded-full bg-white pr-2 pl-5 focus-within:outline-3 focus-within:outline-offset-2 focus-within:outline-coral">
               <span className="sr-only">Username</span>
-              <span aria-hidden="true" className="text-[17px] font-semibold text-ink/50">
-                HelloWorld-
-              </span>
               <input
                 ref={inputRef}
                 type="text"
                 autoComplete="username"
                 autoCapitalize="none"
                 spellCheck={false}
-                placeholder="username"
+                placeholder="Your username"
                 value={username}
-                onChange={(e) => setUsername(e.target.value.toLowerCase())}
+                onChange={(e) => setUsername(e.target.value)}
                 aria-invalid={hasError}
                 aria-describedby={hasError ? "username-error" : undefined}
                 className="h-full w-full min-w-0 bg-transparent text-[18px] font-semibold text-ink-deep placeholder:text-ink/35 focus:outline-none"
@@ -405,123 +590,142 @@ function UsageDashboardInner() {
         )}
       </AnimatePresence>
 
-      {/* Result card: the numbers on the left, the water level on the right */}
+      {/* Result card */}
       <div aria-busy={isLoadingCheck} className="mt-7 overflow-hidden rounded-[28px] bg-white">
-        <div className="flex flex-wrap">
-          <div className="flex-[1_1_320px] p-6 sm:p-10 xl:p-11">
-            {isSubmitted && displayData ? (
-              <>
-                <p className="flex items-center gap-2.5 text-[20px] font-bold">
-                  <span className={`h-3.5 w-3.5 shrink-0 rounded-full ${displayData.is_online ? "bg-[#14845f]" : "bg-ink/30"}`} />
-                  {displayData.is_online ? (
-                    `${displayData.username} is online`
-                  ) : (
-                    <span
-                      title={
-                        displayData.last_online && displayData.last_online > 0
-                          ? new Date(displayData.last_online).toLocaleString("en-GB")
-                          : undefined
-                      }
-                    >
-                      {displayData.username} was last online {formatLastOnline(displayData.last_online).replace(/^Never$/, "never")}
-                    </span>
-                  )}
-                </p>
+        {isSubmitted && displayData ? (
+          <div className="p-6 sm:p-10">
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+              <p className="flex items-center gap-2.5 text-[19px] font-bold">
+                <span className={`h-3 w-3 shrink-0 rounded-full ${displayData.is_online ? "bg-[#14845f] motion-safe:animate-pulse" : "bg-ink/30"}`} />
+                {displayData.is_online ? (
+                  `${displayData.username} is online`
+                ) : (
+                  <span
+                    title={
+                      displayData.last_online && displayData.last_online > 0
+                        ? new Date(displayData.last_online).toLocaleString("en-GB")
+                        : undefined
+                    }
+                  >
+                    {displayData.last_online && displayData.last_online > 0
+                      ? `${displayData.username} was last online ${formatLastOnline(displayData.last_online)}`
+                      : `${displayData.username} hasn't connected yet`}
+                  </span>
+                )}
+              </p>
+              <p className="text-[15px] text-ink/70">Checked {formatLastChecked(secondsSinceCheck)}</p>
+            </div>
 
+            {note && <p className="mt-5 rounded-2xl bg-[#ffe3dc] px-4 py-3 font-semibold text-coral-ink">{note}</p>}
+
+            <div className="mt-8 grid gap-10 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+              <div className="min-w-0">
                 <p
-                  className={`mt-6 text-[clamp(64px,10vw,136px)] leading-[0.85] font-bold tracking-[-0.06em] whitespace-nowrap ${
+                  className={`text-[clamp(60px,9vw,120px)] leading-[0.85] font-bold tracking-[-0.06em] whitespace-nowrap ${
                     isLimitExceeded ? "text-[#b3261e]" : ""
                   }`}
                 >
                   {isUnlimited ? "Unlimited" : gb(animatedLeft)}
                 </p>
-                <p className="mt-4 text-[24px] leading-snug font-semibold">
+                <p className="mt-3 text-[22px] leading-snug font-semibold">
                   {isUnlimited ? "no data limit" : `left of ${gb(total)}`}
                 </p>
 
-                <div className="mt-6 text-[19px]">
+                {!isUnlimited && total > 0 && (
+                  <div className="mt-8">
+                    {/* The boat sails along the bar: as far as it goes, that's what is left. */}
+                    <div className="relative h-14">
+                      <div className="absolute bottom-0 w-[68px] -translate-x-1/2" style={{ left: `${Math.min(Math.max(level * 100, 5), 95)}%` }}>
+                        <Boat className="w-full" />
+                      </div>
+                    </div>
+                    <div
+                      role="meter"
+                      aria-label="Data left"
+                      aria-valuemin={0}
+                      aria-valuemax={total}
+                      aria-valuenow={Number(animatedLeft.toFixed(1))}
+                      aria-valuetext={`${gb(animatedLeft)} left of ${gb(total)}`}
+                      className="h-4 overflow-hidden rounded-full bg-foam"
+                    >
+                      <div
+                        className={`h-full rounded-full ${level < 0.1 ? "bg-coral" : "bg-sea"}`}
+                        style={{ width: `${Math.max(level * 100, level > 0 ? 2 : 0)}%` }}
+                      />
+                    </div>
+                    <div className="mt-2 flex justify-between text-[15px] text-ink/70">
+                      <span>{gb(displayData.used)} used</span>
+                      <span>{gb(total)}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,180px),1fr))] gap-3 lg:grid-cols-1">
+                <div className="rounded-2xl bg-foam p-5">
+                  <dt className="text-[15px] text-ink/70">Plan</dt>
                   {displayData.expiry_pending_duration ? (
                     <>
-                      <p className="text-[24px] leading-snug font-bold">{displayData.expiry_pending_duration} plan</p>
-                      <p>It starts when you first connect.</p>
+                      <dd className="mt-1 text-[22px] leading-tight font-bold">{displayData.expiry_pending_duration}</dd>
+                      <dd className="mt-1 text-[15px]">Starts when you first connect</dd>
                     </>
                   ) : displayData.expiry_remaining === "Expired" ? (
                     <>
-                      <p className="text-[24px] leading-snug font-bold text-[#b3261e]">Plan ended</p>
-                      {displayData.expiry_date && <p>{fullDate(displayData.expiry_date)}</p>}
+                      <dd className="mt-1 text-[22px] leading-tight font-bold text-[#b3261e]">Ended</dd>
+                      {displayData.expiry_date && <dd className="mt-1 text-[15px]">{fullDate(displayData.expiry_date)}</dd>}
                     </>
                   ) : displayData.expiry_date && displayData.expiry_remaining && displayData.expiry_remaining !== "N/A" ? (
                     <>
-                      <p className="text-[24px] leading-snug font-bold">Plan ends in {displayData.expiry_remaining}</p>
-                      <p>{fullDate(displayData.expiry_date)}</p>
+                      <dd className="mt-1 text-[22px] leading-tight font-bold">Ends in {displayData.expiry_remaining}</dd>
+                      <dd className="mt-1 text-[15px]">{fullDate(displayData.expiry_date)}</dd>
                     </>
                   ) : (
-                    <p className="text-[24px] leading-snug font-bold">No end date</p>
+                    <dd className="mt-1 text-[22px] leading-tight font-bold">No end date</dd>
                   )}
                 </div>
+                <ConnectionTile
+                  serverStatus={displayData.server_status}
+                  quality={quality}
+                  testing={testing}
+                  limited={limited}
+                  nextTestAt={nextTestAt}
+                  onRetest={testConnection}
+                />
+              </dl>
+            </div>
 
-                {note && <p className="mt-5 rounded-2xl bg-[#ffe3dc] px-4 py-3 font-semibold text-coral-ink">{note}</p>}
-              </>
-            ) : (
-              <div className={isLoadingCheck ? "animate-pulse" : ""}>
-                <p className="text-[20px] font-bold text-ink/55">{isLoadingCheck ? "Checking..." : "Your data shows up here"}</p>
-                <p className="mt-6 text-[clamp(64px,10vw,136px)] leading-[0.85] font-bold tracking-[-0.06em] text-ink/15">-- GB</p>
-                <p className="mt-6 max-w-[340px] text-[19px]">
-                  Type the username we sent you, then press Check.
-                </p>
-              </div>
-            )}
+            <DataBreakdown download={displayData.download} upload={displayData.upload} />
           </div>
-
-          {/* Water level: how much of the plan is left */}
-          <div className="relative min-h-[300px] flex-[1.2_1_320px] overflow-hidden bg-foam sm:min-h-[340px]">
-            <div
-              className="absolute inset-x-0 bottom-0 bg-sea transition-[height] duration-700 ease-out motion-reduce:transition-none"
-              style={{ height: `${Math.max(level * 80, 4)}%` }}
-            >
-              <WaveEdge className="absolute bottom-[calc(100%-1px)] left-0 h-3.5 w-full" />
-              <Boat className="absolute bottom-[calc(100%-18px)] left-[24%] w-[130px]" />
+        ) : (
+          <div className="flex flex-wrap">
+            <div className={`flex-[1_1_320px] p-6 sm:p-10 ${isLoadingCheck ? "animate-pulse" : ""}`}>
+              <p className="text-[clamp(28px,3.4vw,40px)] leading-tight font-bold tracking-[-0.03em]">
+                {isLoadingCheck ? "Checking your account..." : "Your data shows up here"}
+              </p>
+              <p className="mt-4 max-w-[380px] text-[19px] leading-relaxed">
+                Type the username we sent you, or open the private link from our message. This page remembers you next time.
+              </p>
             </div>
-            {!isUnlimited && total > 0 && (
-              <div aria-hidden="true" className="absolute top-[20%] right-6 bottom-0 flex flex-col justify-between text-right font-semibold">
-                <span className="w-[76px] border-t-[3px] border-ink-deep pt-0.5">{gb(total)}</span>
-                <span className="w-[76px] border-t-[3px] border-ink-deep pt-0.5">{gb(total / 2)}</span>
-                <span />
+            <div className="relative min-h-[220px] flex-[1_1_320px] overflow-hidden bg-foam sm:min-h-[260px]">
+              <div className="absolute inset-x-0 bottom-0 h-[45%] bg-sea">
+                <WaveEdge className="absolute bottom-[calc(100%-1px)] left-0 h-3.5 w-full" />
+                <Boat className="absolute bottom-[calc(100%-18px)] left-[30%] w-[120px]" />
               </div>
-            )}
+            </div>
           </div>
-        </div>
-
-        {isSubmitted && displayData && (
-          <dl className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,150px),1fr))] gap-x-8 gap-y-5 px-6 pt-6 pb-8 sm:px-10 xl:px-11">
-            {[
-              ["Used", gb(displayData.used)],
-              ["Downloaded", gb(displayData.download)],
-              ["Uploaded", gb(displayData.upload)],
-            ].map(([term, value]) => (
-              <div key={term} className="border-t-2 border-rule pt-3">
-                <dt>{term}</dt>
-                <dd className="text-[26px] leading-tight font-bold tracking-[-0.02em]">{value}</dd>
-              </div>
-            ))}
-            <div className="border-t-2 border-rule pt-3">
-              <dt>Server</dt>
-              <dd className="flex items-center gap-2 text-[26px] leading-tight font-bold tracking-[-0.02em]">
-                <span className={`h-3 w-3 shrink-0 rounded-full ${serverDot[displayData.server_status] ?? "bg-ink/30"}`} />
-                {displayData.server_status === "Online" ? "Running" : displayData.server_status}
-              </dd>
-            </div>
-            <div className="border-t-2 border-rule pt-3">
-              <dt>Checked</dt>
-              <dd className="text-[26px] leading-tight font-bold tracking-[-0.02em]">{formatLastChecked(secondsSinceCheck)}</dd>
-            </div>
-          </dl>
         )}
       </div>
 
-      <p className="mt-6 text-[20px]">
-        <span className="font-bold">Need more data, or something not working?</span> {helpLine}
-      </p>
+      <div className="mt-6 grid gap-3 sm:grid-cols-2">
+        <div className="rounded-3xl bg-white/60 p-6">
+          <p className="text-[18px] font-bold">Need more data?</p>
+          <p className="mt-1 text-[17px]">{helpLine} Your link and username stay the same.</p>
+        </div>
+        <div className="rounded-3xl bg-white/60 p-6">
+          <p className="text-[18px] font-bold">Connected but nothing loads?</p>
+          <p className="mt-1 text-[17px]">Turn the VPN off and on again, then check here that your plan is still active.</p>
+        </div>
+      </div>
     </section>
   );
 }

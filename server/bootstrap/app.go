@@ -9,6 +9,7 @@ import (
 	"go.laravel.com/config"
 	"go.laravel.com/db"
 	"go.laravel.com/db/postgres"
+	"go.laravel.com/middleware"
 	"go.laravel.com/web"
 
 	"app/commands"
@@ -33,6 +34,10 @@ func Options() laravel.Options {
 		},
 		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
 			m.Web.Append(auth.Session[models.User]{})
+			// A ceiling for every request, below the routes' own limits: per
+			// address for visitors, per admin once signed in.
+			m.API.Append(middleware.ThrottlePerMinute(300).WithBucket("api"))
+			m.Web.Append(middleware.ThrottlePerMinute(600).WithBucket("web"))
 			m.Proxies = trustedProxies()
 		},
 		Errors: web.Errors{

@@ -123,7 +123,67 @@ Everyone is signed out by the switch (sessions aren't carried over). Take a back
 
 The host's reverse proxy must send `/api/*` to the server container (port 8001) and everything else to the client (port 3006), keeping the original `Host` header. The dashboard and API share one origin, so the session cookie stays first-party.
 
-### 3.4 Setup guides
+Both ports listen on `127.0.0.1` only, so the reverse proxy is the one way in. The proxy must set `X-Forwarded-For` to the visitor's address: the API trusts that header from private addresses and counts its rate limits by it.
+
+### 3.4 Rate limits and abuse protection
+
+Two layers protect the VPS. The API's own limits always apply; the edge limits stop floods before they reach the containers.
+
+**In the API** (counted per visitor address, or per admin once signed in; over the limit answers `429` with `Retry-After`):
+
+| What | Limit | Why |
+|---|---|---|
+| Every `/api` request from a visitor | 300 a minute | A ceiling for anything not listed below. |
+| Every dashboard request from an admin | 600 a minute | The same, for the admin. |
+| Usage lookup (`/api/external/getUsage/…`) | 30 a minute, 300 an hour | Each one calls the 3x-ui panel. |
+| Wrong usernames or links on the usage page | 10 per 10 minutes, then lookups stop for that address | Nobody can guess their way through the clients. |
+| Connection test (`/api/ping`) | 63 a minute, 630 an hour | One test is 21 requests: 3 tests a minute, 30 an hour. The page also waits 30 seconds between tests and only re-tests on a refresh after 2 minutes, so a real visitor never meets the limit. |
+| Setup guides | 120 a minute | |
+| Admin sign-in | 5 failed attempts a minute per email and address | |
+
+**At the edge** (the VPS's reverse proxy; nginx shown). Inside the `http` block:
+
+```nginx
+limit_req_zone  $binary_remote_addr zone=nl_api:10m  rate=10r/s;
+limit_req_zone  $binary_remote_addr zone=nl_site:10m rate=20r/s;
+limit_conn_zone $binary_remote_addr zone=nl_conn:10m;
+```
+
+In the site's `server` block:
+
+```nginx
+limit_conn nl_conn 30;
+limit_req_status 429;
+limit_conn_status 429;
+client_max_body_size 3m;          # guide screenshots (2 MB at most) are the largest uploads
+client_body_timeout   10s;        # slow-sending clients are cut off
+client_header_timeout 10s;
+keepalive_timeout     30s;
+send_timeout          15s;
+
+location /api/ {
+    limit_req zone=nl_api burst=40 nodelay;   # a connection test sends 21 quickly
+    proxy_pass http://127.0.0.1:8001;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+location / {
+    limit_req zone=nl_site burst=60 nodelay;
+    proxy_pass http://127.0.0.1:3006;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+```
+
+Also on the VPS:
+
+- **Firewall:** allow only SSH (2222), 80 and 443 from anywhere (`ufw default deny incoming`). Keep the 3x-ui panel's own port reachable only from your own address, or over an SSH tunnel, and leave the VPN's inbound ports open.
+- **Cloudflare, if the site goes through its proxy:** turn on Bot Fight Mode and a rate-limiting rule for `/api/*`, and make nginx read the real visitor address (`real_ip_header CF-Connecting-IP;` with Cloudflare's address ranges in `set_real_ip_from`). Otherwise every visitor looks like a Cloudflare address and shares one limit. Behind Cloudflare the usage page's connection test measures the route to Cloudflare, not to the VPS, so leave the site's DNS record unproxied if that test matters more.
+
+### 3.5 Setup guides
 
 The setup guides (devices, apps, downloads, steps, screenshots and common problems) live in the database and are edited under **Setup guides** in the admin. The first `migrate` after this release creates their tables and fills them with the guides the site had before.
 

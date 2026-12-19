@@ -117,6 +117,60 @@ test.describe("usage page", () => {
     expect(await page.evaluate(() => localStorage.getItem("nextune_usage_link"))).toBeNull();
   });
 
+  test("a typed username is sent as typed, capitals included", async ({ page }) => {
+    const calls = await mockApi(page);
+    await page.goto("/usage");
+    await page.getByRole("textbox", { name: "Username" }).fill("Nimal-Phone");
+    await page.getByRole("button", { name: "Check" }).click();
+    await expect.poll(() => calls.some((c) => c.path === "/external/getUsage/Nimal-Phone")).toBe(true);
+  });
+
+  const server = (page: Page) => page.getByRole("definition").filter({ hasText: /ms|checks/ });
+
+  test("a quick, steady connection says there are no problems", async ({ page }) => {
+    await mockApi(page);
+    await page.goto("/usage?u=subdilini");
+    await expect(page.getByText(/^No problems right now\. Ping \d+ ms\.$/)).toBeVisible({ timeout: 10_000 });
+  });
+
+  test("a high ping says it is slow, against the usual ping", async ({ page }) => {
+    await mockApi(page, { ping: () => 200 });
+    await page.goto("/usage?u=subdilini");
+    await expect(page.getByText("Slow right now")).toBeVisible({ timeout: 15_000 });
+    await expect(server(page)).toContainText("usually 40 to 60");
+  });
+
+  test("requests that never come back say it is losing data", async ({ page }) => {
+    await mockApi(page, { ping: (n) => (n % 3 === 0 ? "drop" : 0) });
+    await page.goto("/usage?u=subdilini");
+    await expect(page.getByText("Losing data")).toBeVisible({ timeout: 15_000 });
+    await expect(server(page)).toContainText("of 20 checks didn't come back");
+    await expect(page.getByRole("button", { name: "Test again" })).toBeVisible();
+  });
+
+  test("a ping that jumps around says it is unstable", async ({ page }) => {
+    await mockApi(page, { ping: (n) => (n % 2 ? 0 : 120) });
+    await page.goto("/usage?u=subdilini");
+    await expect(page.getByText("Unstable")).toBeVisible({ timeout: 15_000 });
+    await expect(server(page)).toContainText("Ping jumps between");
+  });
+
+  test("after a test, Test again waits out a short cooldown", async ({ page }) => {
+    await mockApi(page);
+    await page.goto("/usage?u=subdilini");
+    const again = page.getByRole("button", { name: /^Test again in \d+s$/ });
+    await expect(again).toBeVisible({ timeout: 10_000 });
+    await expect(again).toBeDisabled();
+  });
+
+  test("when the server says too many tests, the page says so instead of a ping", async ({ page }) => {
+    await mockApi(page, { ping: (n) => (n >= 3 ? "limit" : 0) });
+    await page.goto("/usage?u=subdilini");
+    await expect(page.getByText(/^Too many tests from your connection/)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(/Ping \d+ ms/)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Test again in (4[0-2]|3\d)s$/ })).toBeDisabled();
+  });
+
   test("a link that no longer works says so", async ({ page }) => {
     await mockApi(page);
     await page.goto("/usage?u=gone-code");

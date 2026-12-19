@@ -56,3 +56,32 @@ func TestTheUsagePageCanRefuseNameLookups(t *testing.T) {
 	client.GetJSON("/api/external/getUsage/a1b2c3d4e5f60718").AssertOK().
 		AssertJSONPath("lookup", "link")
 }
+
+func TestPingAnswersEmptyAndUncached(t *testing.T) {
+	client, _ := signedIn(t)
+
+	client.Get("/api/ping").AssertNoContent().AssertHeader("Cache-Control", "no-store")
+}
+
+func TestPingAllowsThreeTestsAMinute(t *testing.T) {
+	client, _ := signedIn(t)
+
+	for range 63 {
+		client.Get("/api/ping").AssertNoContent()
+	}
+	client.Get("/api/ping").AssertTooManyRequests()
+}
+
+func TestWrongUsageLookupsAreLimitedPerAddress(t *testing.T) {
+	client, panel := signedIn(t)
+	panel.AddRecord(xui.ClientRecord{Email: "kamal", UUID: "u-1", SubID: "a1b2c3d4e5f60718", Enable: true, TotalGB: 10 * gb, InboundIDs: []int64{1}})
+
+	for i := range 9 {
+		client.GetJSON("/api/external/getUsage/guess-" + string(rune('a'+i))).AssertNotFound()
+	}
+	// a right answer neither counts nor is blocked yet
+	client.GetJSON("/api/external/getUsage/kamal").AssertOK()
+
+	client.GetJSON("/api/external/getUsage/guess-j").AssertNotFound()
+	client.GetJSON("/api/external/getUsage/kamal").AssertTooManyRequests()
+}

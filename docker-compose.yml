@@ -22,7 +22,7 @@ services:
     restart: unless-stopped
     env_file: .env.nextunelk.prod
     ports:
-      - "8001:8001" # the host's reverse proxy sends /api here
+      - "127.0.0.1:8001:8001" # only the host's reverse proxy reaches it; it sends /api here
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /etc/timezone:/etc/timezone:ro
@@ -37,7 +37,7 @@ services:
     container_name: nextunelk-client
     restart: unless-stopped
     ports:
-      - "3006:3000"
+      - "127.0.0.1:3006:3000" # only the host's reverse proxy reaches it
     depends_on:
       - server
     volumes:
