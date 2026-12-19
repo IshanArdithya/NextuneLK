@@ -105,12 +105,15 @@ RELEASE=sha-1a2b3c4   # the release about to be deployed
 IMAGE=ghcr.io/ishanardithya/nextunelk/nextunelk-server:$RELEASE
 # 1. Copy the live database into links_preview.
 docker exec nextunelk-db sh -c 'createdb -U "$POSTGRES_USER" links_preview && pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB" | psql -q -U "$POSTGRES_USER" links_preview'
-# 2. Migrate the copy and preview the link copy on it.
-PREVIEW_URL="$(grep '^DATABASE_URL=' .env.nextunelk.prod | cut -d= -f2- | sed -E 's#/[^/?]+(\?|$)#/links_preview\1#')"
-docker run --rm --network nextunelk_nextune_network --env-file .env.nextunelk.prod -e DATABASE_URL="$PREVIEW_URL" \
+# 2. Migrate the copy and preview the link copy on it. `docker run --env-file`
+#    keeps quotes around values, where Compose removes them, so strip them first.
+ENVF="$(mktemp)"; chmod 600 "$ENVF"
+sed -E "s/^([A-Za-z_][A-Za-z0-9_]*)=\"(.*)\"[[:space:]]*$/\1=\2/; s/^([A-Za-z_][A-Za-z0-9_]*)='(.*)'[[:space:]]*$/\1=\2/" .env.nextunelk.prod >"$ENVF"
+PREVIEW_URL="$(grep '^DATABASE_URL=' "$ENVF" | cut -d= -f2- | sed -E 's#/[^/?]+(\?|$)#/links_preview\1#')"
+docker run --rm --network nextunelk_nextune_network --env-file "$ENVF" -e DATABASE_URL="$PREVIEW_URL" -e SYNC_INTERVAL_SECONDS=0 \
   "$IMAGE" sh -c './app migrate --force && ./app links:copy --dry-run'
 # 3. Drop the copy.
-docker exec nextunelk-db sh -c 'dropdb -U "$POSTGRES_USER" links_preview'
+docker exec nextunelk-db sh -c 'dropdb -U "$POSTGRES_USER" links_preview'; rm -f "$ENVF"
 ```
 
 After the deploy, `./app links:copy --dry-run` (inside the server container) shows the same report again, and `links:copy --force` fills in customers on links that still have none; it never replaces one that is set.
