@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+storage/logs/*
+!storage/logs/.gitignore
+storage/framework/air
+tests
+*.md
+.agents

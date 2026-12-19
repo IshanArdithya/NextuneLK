@@ -1,0 +1,545 @@
+{
+  "devices": [
+    {
+      "slug": "windows",
+      "name": "Windows",
+      "short": "Windows 10 and 11",
+      "apps": [
+        {
+          "slug": "netmod-client",
+          "name": "NetMod Client",
+          "summary": "A Windows VPN client that takes our link directly. The easiest start on a PC.",
+          "recommended": true,
+          "logo": "/setup/netmod-logo.png",
+          "note": "NetMod needs a TAP network adapter. If Windows asks to install one, allow it.",
+          "downloads": [
+            {
+              "label": "Download from SourceForge",
+              "url": "https://sourceforge.net/projects/netmodhttp/files/Setup/"
+            }
+          ],
+          "installSteps": [
+            {
+              "title": "Download the installer",
+              "body": "Open the Setup folder on SourceForge and download the newest installer. Choose the x64 file unless your PC is very old (32-bit Windows needs x86).",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Install it",
+              "body": "Run the installer and follow its steps. Allow the network adapter when Windows asks.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "connectSteps": [
+            {
+              "title": "Copy your link",
+              "body": "Open the message with your NextuneLK link and copy the whole link. It starts with something like vless:// and is one long line.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Import it",
+              "body": "Open NetMod, switch to V2Ray mode and import the link from your clipboard.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Connect",
+              "body": "Press Connect and wait until NetMod shows that it is connected.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "problems": [
+            {
+              "problem": "NetMod complains about the TAP adapter",
+              "solution": "Run the installer again as administrator (right-click it, then Run as administrator) and allow the adapter."
+            }
+          ]
+        },
+        {
+          "slug": "v2rayn",
+          "name": "v2rayN",
+          "summary": "A popular open-source client from the makers of v2rayNG, with full control when you want it.",
+          "recommended": false,
+          "logo": null,
+          "note": null,
+          "downloads": [
+            {
+              "label": "Download from GitHub",
+              "url": "https://github.com/2dust/v2rayN/releases"
+            }
+          ],
+          "installSteps": [
+            {
+              "title": "Download it",
+              "body": "On the GitHub releases page, open the newest release and download the Windows zip that includes the core (its name contains windows-64). Use the arm64 file only on ARM laptops.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Unzip and open it",
+              "body": "Extract the zip to a folder you keep, for example Documents, and open v2rayN.exe. There is no installer.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "connectSteps": [
+            {
+              "title": "Copy your link",
+              "body": "Open the message with your NextuneLK link and copy the whole link. It starts with something like vless:// and is one long line.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Import it",
+              "body": "In v2rayN, open the Configuration menu (Servers in older versions) and choose Import Share Links from clipboard. Your NextuneLK server appears in the list.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Select it",
+              "body": "Click the server, then press Enter (or right-click and choose Set as active server).",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Turn it on",
+              "body": "At the bottom of the window, set System proxy to Set system proxy. Your browser and most apps now go through NextuneLK.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "problems": [
+            {
+              "problem": "Some apps ignore the VPN",
+              "solution": "Apps that skip the system proxy (many games, for example) need TUN mode. Turn on Enable Tun at the bottom of v2rayN; it may ask for your password."
+            }
+          ]
+        },
+        {
+          "slug": "netch",
+          "name": "Netch",
+          "summary": "Open-source and made for games: it can send only the apps you pick through the VPN.",
+          "recommended": false,
+          "logo": null,
+          "note": null,
+          "downloads": [
+            {
+              "label": "Download from GitHub",
+              "url": "https://github.com/netchx/netch/releases"
+            }
+          ],
+          "installSteps": [
+            {
+              "title": "Download it",
+              "body": "Download the newest release zip from GitHub.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Unzip and open it",
+              "body": "Extract the zip to a folder you keep and run Netch.exe. There is no installer.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "connectSteps": [
+            {
+              "title": "Copy your link",
+              "body": "Open the message with your NextuneLK link and copy the whole link. It starts with something like vless:// and is one long line.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Import it",
+              "body": "In Netch, open the Server menu and choose Import Servers From Clipboard.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Pick a mode and start",
+              "body": "Select the NextuneLK server, choose a mode (one for your game, or one that covers the whole system) and press Start.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "problems": [
+            {
+              "problem": "My game is not using the VPN",
+              "solution": "Choose a mode that lists your game's .exe file, or make one with Mode, then Create Process Mode."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "slug": "android",
+      "name": "Android",
+      "short": "Phones and tablets",
+      "apps": [
+        {
+          "slug": "v2rayng",
+          "name": "v2rayNG",
+          "summary": "Simple, free and light on battery. The easiest choice on Android.",
+          "recommended": true,
+          "logo": null,
+          "note": null,
+          "downloads": [
+            {
+              "label": "Get it on Google Play",
+              "url": "https://play.google.com/store/apps/details?id=com.v2ray.ang"
+            },
+            {
+              "label": "APK on GitHub",
+              "url": "https://github.com/2dust/v2rayNG/releases"
+            }
+          ],
+          "installSteps": [
+            {
+              "title": "Install v2rayNG",
+              "body": "Install it from Google Play. If Play does not offer it, download the APK from GitHub instead (the arm64-v8a file suits almost every phone) and open it to install.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "connectSteps": [
+            {
+              "title": "Copy your link",
+              "body": "Open the message with your NextuneLK link and copy the whole link. It starts with something like vless:// and is one long line.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Import it",
+              "body": "Open v2rayNG, tap + at the top right and choose Import config from clipboard.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Connect",
+              "body": "Tap the NextuneLK server to select it, then tap the round V button at the bottom right. Allow the VPN request the first time.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Test it",
+              "body": "Tap the bar at the bottom of the screen. It shows the delay when the connection works.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "problems": [
+            {
+              "problem": "The VPN switches off by itself",
+              "solution": "Android may be closing v2rayNG to save battery. In Settings, open Apps, then v2rayNG, then Battery, and choose Unrestricted."
+            }
+          ]
+        },
+        {
+          "slug": "netmod-android",
+          "name": "NetMod Android",
+          "summary": "The Android version of NetMod, if you already use it on Windows.",
+          "recommended": false,
+          "logo": "/setup/netmod-logo.png",
+          "note": null,
+          "downloads": [
+            {
+              "label": "Find it on Google Play",
+              "url": "https://play.google.com/store/search?q=NetMod%20VPN%20Client&c=apps"
+            }
+          ],
+          "installSteps": [
+            {
+              "title": "Install NetMod",
+              "body": "Search Google Play for NetMod VPN Client and install it.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "connectSteps": [
+            {
+              "title": "Copy your link",
+              "body": "Open the message with your NextuneLK link and copy the whole link. It starts with something like vless:// and is one long line.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Import it",
+              "body": "Open NetMod, switch to V2Ray mode and import the link from your clipboard.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Connect",
+              "body": "Tap Connect and allow the VPN request the first time.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "problems": []
+        }
+      ]
+    },
+    {
+      "slug": "ios",
+      "name": "iPhone and iPad",
+      "short": "iOS and iPadOS",
+      "apps": [
+        {
+          "slug": "v2box",
+          "name": "V2Box",
+          "summary": "A free V2Ray client from the App Store with a clean, simple screen.",
+          "recommended": true,
+          "logo": null,
+          "note": null,
+          "downloads": [
+            {
+              "label": "Get it on the App Store",
+              "url": "https://apps.apple.com/app/id6446814690"
+            }
+          ],
+          "installSteps": [
+            {
+              "title": "Install V2Box",
+              "body": "Install V2Box - V2ray Client from the App Store.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "connectSteps": [
+            {
+              "title": "Copy your link",
+              "body": "Open the message with your NextuneLK link and copy the whole link. It starts with something like vless:// and is one long line.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Import it",
+              "body": "Open V2Box, go to the Configs tab, tap + and choose Import v2ray uri from clipboard. Allow pasting if asked.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Connect",
+              "body": "Go back to the Home tab and tap Connect. The first time, iOS asks to add a VPN configuration: tap Allow and confirm with Face ID or your passcode.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "problems": [
+            {
+              "problem": "Nothing happens when I import",
+              "solution": "Copy the link again, then allow V2Box to paste when iOS asks. The link must be copied in full."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "slug": "macos",
+      "name": "macOS",
+      "short": "Apple silicon and Intel Macs",
+      "apps": [
+        {
+          "slug": "v2rayn",
+          "name": "v2rayN",
+          "summary": "The same open-source client many people use on Windows, now for the Mac too.",
+          "recommended": true,
+          "logo": null,
+          "note": null,
+          "downloads": [
+            {
+              "label": "Download from GitHub",
+              "url": "https://github.com/2dust/v2rayN/releases"
+            }
+          ],
+          "installSteps": [
+            {
+              "title": "Download it",
+              "body": "On the GitHub releases page, open the newest release and download the macOS file for your Mac: arm64 for Apple silicon (M1 and later), 64 for Intel.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Open it",
+              "body": "Move v2rayN to Applications and open it. If macOS says it can't check the app, open System Settings, then Privacy & Security, and choose Open Anyway.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "connectSteps": [
+            {
+              "title": "Copy your link",
+              "body": "Open the message with your NextuneLK link and copy the whole link. It starts with something like vless:// and is one long line.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Import it",
+              "body": "In v2rayN, open the Configuration menu (Servers in older versions) and choose Import Share Links from clipboard. Your NextuneLK server appears in the list.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Select it",
+              "body": "Click the server, then press Enter (or right-click and choose Set as active server).",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Turn it on",
+              "body": "At the bottom of the window, set System proxy to Set system proxy. Your browser and most apps now go through NextuneLK.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "problems": [
+            {
+              "problem": "Some apps ignore the VPN",
+              "solution": "Apps that skip the system proxy (many games, for example) need TUN mode. Turn on Enable Tun at the bottom of v2rayN; it may ask for your password."
+            }
+          ]
+        },
+        {
+          "slug": "v2rayu",
+          "name": "V2rayU",
+          "summary": "An older menu-bar client. It still works, but it is no longer updated on Homebrew.",
+          "recommended": false,
+          "logo": null,
+          "note": null,
+          "downloads": [
+            {
+              "label": "Download from GitHub",
+              "url": "https://github.com/yanue/V2rayU/releases"
+            }
+          ],
+          "installSteps": [
+            {
+              "title": "Download it",
+              "body": "Download the newest .dmg for your Mac from GitHub (arm64 for Apple silicon, 64 for Intel).",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Install it",
+              "body": "Open the .dmg, drag V2rayU to Applications and open it. Its icon appears in the menu bar.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "connectSteps": [
+            {
+              "title": "Copy your link",
+              "body": "Open the message with your NextuneLK link and copy the whole link. It starts with something like vless:// and is one long line.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Import it",
+              "body": "Click the V2rayU icon in the menu bar and choose Import Server From Pasteboard.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Connect",
+              "body": "Pick the NextuneLK server from the server list, then choose Turn V2ray-core On and Global Mode.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "problems": []
+        }
+      ]
+    },
+    {
+      "slug": "linux",
+      "name": "Linux",
+      "short": "Debian, Ubuntu, Arch and more",
+      "apps": [
+        {
+          "slug": "v2rayn",
+          "name": "v2rayN",
+          "summary": "A desktop app for Linux that imports our link in one click. No config files to edit.",
+          "recommended": true,
+          "logo": null,
+          "note": "The .deb package supports Debian 12 or later and Ubuntu 22.04 or later. On Arch, install v2rayn from the AUR instead.",
+          "downloads": [
+            {
+              "label": "Download from GitHub",
+              "url": "https://github.com/2dust/v2rayN/releases"
+            }
+          ],
+          "installSteps": [
+            {
+              "title": "Download it",
+              "body": "From the newest GitHub release, download v2rayN-linux-64.deb (or the arm64 file on ARM machines).",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Install it",
+              "body": "Open a terminal in your Downloads folder and run:",
+              "command": "sudo apt install ./v2rayN-linux-64.deb",
+              "image": null
+            },
+            {
+              "title": "Open it",
+              "body": "Start v2rayN from your app menu.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "connectSteps": [
+            {
+              "title": "Copy your link",
+              "body": "Open the message with your NextuneLK link and copy the whole link. It starts with something like vless:// and is one long line.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Import it",
+              "body": "In v2rayN, open the Configuration menu (Servers in older versions) and choose Import Share Links from clipboard. Your NextuneLK server appears in the list.",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Select it",
+              "body": "Click the server, then press Enter (or right-click and choose Set as active server).",
+              "command": null,
+              "image": null
+            },
+            {
+              "title": "Turn it on",
+              "body": "At the bottom of the window, set System proxy to Set system proxy. Your browser and most apps now go through NextuneLK.",
+              "command": null,
+              "image": null
+            }
+          ],
+          "problems": [
+            {
+              "problem": "Some apps ignore the VPN",
+              "solution": "Apps that skip the system proxy (many games, for example) need TUN mode. Turn on Enable Tun at the bottom of v2rayN; it may ask for your password."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "problems": [
+    {
+      "problem": "It says connected, but no website opens",
+      "solution": "Check your plan on the Check usage page: an expired plan or one that has run out of data stops working. Also make sure your device's date and time are set automatically, because a wrong clock can block the connection."
+    },
+    {
+      "problem": "Import does nothing, or says the link is invalid",
+      "solution": "The link was probably cut short. Copy it again from the message, making sure you get the whole line."
+    },
+    {
+      "problem": "It works on one device but not on the next",
+      "solution": "Basic allows one connection at a time and Pro allows two. Disconnect another device, or ask about Pro."
+    }
+  ]
+}
