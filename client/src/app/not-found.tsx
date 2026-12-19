@@ -19,6 +19,7 @@ export default function NotFound() {
 
 import { motion } from "framer-motion"
 import Link from "next/link"
+import { homeHref } from "@/lib/site"
 
 export default function NotFoundOriginal() {
   const containerVariants = {
@@ -170,7 +171,7 @@ export default function NotFoundOriginal() {
             transition={{ delay: 0.3 }}
           >
             <Link
-              href="/"
+              href={homeHref}
               className="inline-flex items-center justify-center bg-gradient-to-r from-[#FF6B3D] to-[#FF3B30] text-white rounded-full px-8 py-3 font-medium shadow-lg hover:shadow-xl transition-all duration-200"
             >
               Go Home

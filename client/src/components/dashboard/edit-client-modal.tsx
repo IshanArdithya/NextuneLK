@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import axios from "axios";
-import api from "@/lib/api";
+import React, { useState } from "react";
+import api, { apiError } from "@/lib/api";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
@@ -32,14 +32,15 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useToast } from "@/components/ui/use-toast";
-import { Loader2, Link2, Unlink, Link as LinkIcon, RefreshCw } from "lucide-react";
+import { ArrowRight, Loader2 } from "lucide-react";
+import type { ClientData } from "@/lib/admin/types";
 
 interface EditClientModalProps {
   open: boolean;
   onClose: () => void;
   onSuccess: () => void;
   inboundId: number | null;
-  client: any | null;
+  client: ClientData | null;
 }
 
 export default function EditClientModal({
@@ -50,8 +51,6 @@ export default function EditClientModal({
   client,
 }: EditClientModalProps) {
   const [xuiEmail, setXuiEmail] = useState("");
-  const [customerEmail, setCustomerEmail] = useState("");
-  const [isLinked, setIsLinked] = useState(false);
   const [totalGB, setTotalGB] = useState("");
   const [limitIp, setLimitIp] = useState("");
   const [expiryDate, setExpiryDate] = useState("");
@@ -62,14 +61,12 @@ export default function EditClientModal({
   const [subId, setSubId] = useState("");
   const [tgId, setTgId] = useState("");
   const [loading, setLoading] = useState(false);
-  const [reset, setReset] = useState(0);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [countdown, setCountdown] = useState(3);
   const { toast } = useToast();
 
   React.useEffect(() => {
     if (confirmOpen) {
-      setCountdown(3);
       const timer = setInterval(() => {
         setCountdown((prev) => {
           if (prev <= 1) {
@@ -83,7 +80,10 @@ export default function EditClientModal({
     }
   }, [confirmOpen]);
 
-  useEffect(() => {
+  // Fill the form from the client each time a different one comes in.
+  const [shown, setShown] = useState<ClientData | null>(null);
+  if (client !== shown) {
+    setShown(client);
     if (client) {
       setXuiEmail(client.email || "");
       setTotalGB((client.totalGB / (1024 * 1024 * 1024)).toFixed(2));
@@ -91,8 +91,7 @@ export default function EditClientModal({
       setFlow(client.flow || "none");
       setComment(client.comment || "");
       setSubId(client.subId || "");
-      setTgId(client.tgId || "");
-      setReset(client.reset || 0);
+      setTgId(client.tgId ? String(client.tgId) : "");
 
       if (client.expiryTime < 0) {
         setStartAfterFirstUse(true);
@@ -111,23 +110,26 @@ export default function EditClientModal({
         setExpiryDate("");
       }
     }
-  }, [client]);
+  }
+
+  const gbText = (v: string) => (parseFloat(v) > 0 ? `${parseFloat(v)} GB` : "No limit");
+  const limitText = (n: number) => (n > 0 ? String(n) : "No limit");
 
   const getChanges = () => {
     if (!client) return [];
     const changes: { label: string; old: string; new: string }[] = [];
 
     if (xuiEmail !== (client.email || "")) {
-      changes.push({ label: "Client Name", old: client.email || "Empty", new: xuiEmail });
+      changes.push({ label: "Name", old: client.email || "Empty", new: xuiEmail });
     }
 
     const oldGB = (client.totalGB / (1024 * 1024 * 1024)).toFixed(2);
     if (parseFloat(totalGB).toFixed(2) !== oldGB) {
-      changes.push({ label: "Quota", old: `${oldGB} GB`, new: `${totalGB} GB` });
+      changes.push({ label: "Data limit", old: gbText(oldGB), new: gbText(totalGB) });
     }
 
     if (parseInt(limitIp) !== (client.limitIp || 0)) {
-      changes.push({ label: "IP Limit", old: (client.limitIp || 0).toString(), new: limitIp });
+      changes.push({ label: "Devices at once", old: limitText(client.limitIp || 0), new: limitText(parseInt(limitIp) || 0) });
     }
 
     if (comment !== (client.comment || "")) {
@@ -140,16 +142,71 @@ export default function EditClientModal({
       changes.push({ label: "Flow", old: oldFlow || "None", new: currentFlow || "None" });
     }
 
+    if (expiryChanged()) {
+      changes.push({ label: "Ends", old: describeExpiry(client.expiryTime), new: describeExpiry(newExpiry()) });
+    }
+
+    if (subId !== (client.subId || "")) {
+      changes.push({ label: "Sub ID", old: client.subId || "None", new: subId || "None" });
+    }
+
+    if ((parseInt(tgId) || 0) !== (client.tgId || 0)) {
+      changes.push({ label: "Telegram ID", old: String(client.tgId || 0), new: String(parseInt(tgId) || 0) });
+    }
+
     return changes;
+  };
+
+  const dayMs = 24 * 60 * 60 * 1000;
+
+  // The expiry as the panel stores it: negative = days after first use.
+  const newExpiry = () =>
+    startAfterFirstUse
+      ? -(parseInt(durationDays) || 0) * dayMs
+      : expiryDate
+        ? new Date(expiryDate).getTime()
+        : 0;
+
+  const expiryChanged = () => {
+    if (!client) return false;
+    const before = client.expiryTime || 0;
+    const after = newExpiry();
+    // datetime-local drops seconds, so compare fixed dates to the minute
+    if (before > 0 && after > 0) return Math.floor(before / 60000) !== Math.floor(after / 60000);
+    return before !== after;
+  };
+
+  const describeExpiry = (ms: number) =>
+    ms < 0 ? `${Math.round(-ms / dayMs)} days from first connection` : ms > 0 ? new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "No end date";
+
+  // Only the fields that differ, so the panel keeps everything else as is.
+  const buildPayload = () => {
+    if (!client) return {};
+    const payload: Record<string, unknown> = { email: client.email };
+    if (xuiEmail.trim() !== (client.email || "")) payload.newEmail = xuiEmail.trim();
+    if (parseFloat(totalGB).toFixed(2) !== (client.totalGB / (1024 * 1024 * 1024)).toFixed(2)) payload.totalGB = parseFloat(totalGB) || 0;
+    if ((parseInt(limitIp) || 0) !== (client.limitIp || 0)) payload.limitIp = parseInt(limitIp) || 0;
+    if (comment !== (client.comment || "")) payload.comment = comment;
+    const currentFlow = flow === "none" ? "" : flow;
+    if (currentFlow !== (client.flow || "")) payload.flow = currentFlow;
+    if (subId !== (client.subId || "")) payload.subId = subId;
+    if ((parseInt(tgId) || 0) !== (client.tgId || 0)) payload.tgId = parseInt(tgId) || 0;
+    if (expiryChanged()) {
+      if (startAfterFirstUse) payload.startAfterFirstUseDays = parseInt(durationDays) || 0;
+      else payload.expiryTime = newExpiry();
+    }
+
+    return payload;
   };
 
   const handleSaveClick = (e: React.FormEvent) => {
     e.preventDefault();
     const changes = getChanges();
     if (changes.length === 0) {
-      toast({ title: "No Changes", description: "You haven't made any changes to this client." });
+      toast({ title: "Nothing to save", description: "You haven't changed anything yet." });
       return;
     }
+    setCountdown(3);
     setConfirmOpen(true);
   };
 
@@ -158,38 +215,18 @@ export default function EditClientModal({
 
     setLoading(true);
     try {
-      const submitData = {
-        inboundId: inboundId.toString(),
-        clientId: client.id,
-        originalEmail: client.email,
-        xuiEmail,
-        totalGB: parseFloat(totalGB) || 0,
-        limitIp: parseInt(limitIp) || 0,
-        expiryTime: !startAfterFirstUse && expiryDate ? new Date(expiryDate).getTime() : 0,
-        startAfterFirstUse,
-        startAfterFirstUseDays: startAfterFirstUse ? parseInt(durationDays) || 0 : 0,
-        flow: flow === "none" ? "" : flow,
-        comment,
-        subId,
-        tgId: parseInt(tgId) || 0,
-        reset,
-      };
-
-      await api.put("/admin/client/update", submitData);
+      await api.put("/admin/client/update", buildPayload());
 
       toast({
-        title: "Client Updated",
-        description: `${xuiEmail} has been updated successfully.`,
+        title: "Changes saved",
+        description: `${xuiEmail} is updated on the panel.`,
       });
       onSuccess();
       onClose();
     } catch (err) {
-      const msg = axios.isAxiosError(err)
-        ? err.response?.data?.msg || err.message
-        : "Failed to update client";
       toast({
-        title: "Error",
-        description: msg,
+        title: "Could not save",
+        description: apiError(err, "Failed to update client"),
         variant: "destructive",
       });
     } finally {
@@ -197,160 +234,160 @@ export default function EditClientModal({
     }
   };
 
+  const changes = confirmOpen ? getChanges() : [];
+
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-[425px]">
-        <DialogHeader>
-          <DialogTitle>Edit Client</DialogTitle>
+      <DialogContent className="outline-none flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl border-border bg-card p-0 sm:max-w-[500px]">
+        <DialogHeader className="gap-1 border-b px-5 pb-4 pr-12 pt-5 text-left">
+          <DialogTitle className="truncate text-base leading-snug">Edit {client?.email ?? "client"}</DialogTitle>
+          <DialogDescription className="text-[13px]">
+            Only what you change is sent to the panel. You review it before saving.
+          </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 pt-4 pb-0">
-          <div className="space-y-1.5">
-            <Label htmlFor="edit-xuiEmail" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Client Name</Label>
-            <Input
-              id="edit-xuiEmail"
-              value={xuiEmail}
-              onChange={(e) => setXuiEmail(e.target.value)}
-              placeholder="e.g. John Doe"
-              required
-              className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5 min-w-0">
-              <Label htmlFor="edit-totalGB" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Total GB (0 = ∞)</Label>
+        <div className="min-h-0 flex-1 divide-y overflow-y-auto px-5">
+          <Section title="Client">
+            <Field id="edit-xuiEmail" label="Name" hint="Their private usage link keeps working after a rename. No spaces or slashes.">
               <Input
-                id="edit-totalGB"
-                type="number"
-                step="0.01"
-                value={totalGB}
-                onChange={(e) => setTotalGB(e.target.value)}
-                className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
+                id="edit-xuiEmail"
+                value={xuiEmail}
+                onChange={(e) => setXuiEmail(e.target.value)}
+                placeholder="e.g. chamara-phone"
+                autoComplete="off"
+                required
+                aria-describedby="edit-xuiEmail-hint"
               />
-            </div>
-            <div className="space-y-1.5 min-w-0">
-              <Label htmlFor="edit-limitIp" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">IP Limit (0 = ∞)</Label>
-              <Input
-                id="edit-limitIp"
-                type="number"
-                value={limitIp}
-                onChange={(e) => setLimitIp(e.target.value)}
-                className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
-              />
-            </div>
-          </div>
+            </Field>
+          </Section>
 
-          <div className="space-y-4 rounded-xl border border-dashed p-4 bg-muted/30 border-border/60">
-            <div className="flex items-center justify-between">
-              <div className="space-y-0.5">
-                <Label className="text-sm font-bold">Start after first use</Label>
-                <p className="text-[10px] text-muted-foreground leading-tight">
-                  Activation starts only when the client first connects
+          <Section title="Limits">
+            <div className="grid grid-cols-2 gap-3">
+              <Field id="edit-totalGB" label="Data limit (GB)" hint="0 for no limit.">
+                <Input
+                  id="edit-totalGB"
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  step="0.01"
+                  value={totalGB}
+                  onChange={(e) => setTotalGB(e.target.value)}
+                  aria-describedby="edit-totalGB-hint"
+                />
+              </Field>
+              <Field id="edit-limitIp" label="Devices at once" hint="0 for no limit.">
+                <Input
+                  id="edit-limitIp"
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  value={limitIp}
+                  onChange={(e) => setLimitIp(e.target.value)}
+                  aria-describedby="edit-limitIp-hint"
+                />
+              </Field>
+            </div>
+
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <Label htmlFor="edit-first-use" className="text-[13px]">Start on first connection</Label>
+                <p id="edit-first-use-hint" className="mt-1 text-xs text-muted-foreground">
+                  The days count from the client&apos;s first connection instead of a fixed date.
                 </p>
               </div>
-              <Switch
-                checked={startAfterFirstUse}
-                onCheckedChange={setStartAfterFirstUse}
-                className="data-[state=checked]:bg-orange-500"
-              />
+              <Switch id="edit-first-use" checked={startAfterFirstUse} onCheckedChange={setStartAfterFirstUse} aria-describedby="edit-first-use-hint" className="mt-0.5" />
             </div>
 
             {startAfterFirstUse ? (
-              <div className="space-y-1.5 pt-3 border-t border-dashed border-border/40">
-                <Label htmlFor="edit-durationDays" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Duration (Days)</Label>
+              <Field id="edit-durationDays" label="Days" hint="How long the plan lasts once it starts.">
                 <Input
                   id="edit-durationDays"
                   type="number"
+                  inputMode="numeric"
+                  min={0}
                   value={durationDays}
                   onChange={(e) => setDurationDays(e.target.value)}
                   placeholder="e.g. 30"
-                  className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
+                  aria-describedby="edit-durationDays-hint"
                 />
-              </div>
+              </Field>
             ) : (
-              <div className="space-y-1.5 pt-3 border-t border-dashed border-border/40">
-                <Label htmlFor="edit-expiryDate" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Expiry Date</Label>
+              <Field id="edit-expiryDate" label="End date" hint="Leave empty for no end date.">
                 <Input
                   id="edit-expiryDate"
                   type="datetime-local"
                   value={expiryDate}
                   onChange={(e) => setExpiryDate(e.target.value)}
-                  className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
+                  aria-describedby="edit-expiryDate-hint"
                 />
-              </div>
+              </Field>
             )}
-          </div>
+          </Section>
 
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5 min-w-0">
-              <Label htmlFor="edit-flow" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Flow</Label>
-              <Select value={flow} onValueChange={setFlow}>
-                <SelectTrigger id="edit-flow" className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10 w-full overflow-hidden">
-                  <SelectValue placeholder="None" className="truncate" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">None</SelectItem>
-                  <SelectItem value="xtls-rprx-vision">xtls-rprx-vision</SelectItem>
-                  <SelectItem value="xtls-rprx-vision-udp443">xtls-rprx-vision-udp443</SelectItem>
-                </SelectContent>
-              </Select>
+          <Section title="Extra">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <Field id="edit-flow" label="Flow" hint="For VLESS only. Leave as none if unsure.">
+                <Select value={flow} onValueChange={setFlow}>
+                  <SelectTrigger id="edit-flow" className="w-full overflow-hidden" aria-describedby="edit-flow-hint">
+                    <SelectValue placeholder="None" className="truncate" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">None</SelectItem>
+                    <SelectItem value="xtls-rprx-vision">xtls-rprx-vision</SelectItem>
+                    <SelectItem value="xtls-rprx-vision-udp443">xtls-rprx-vision-udp443</SelectItem>
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field id="edit-comment" label="Comment" hint="Only you see this.">
+                <Input
+                  id="edit-comment"
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  placeholder="e.g. Office laptop"
+                  aria-describedby="edit-comment-hint"
+                />
+              </Field>
             </div>
-            <div className="space-y-1.5 min-w-0">
-              <Label htmlFor="edit-comment" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Comment</Label>
-              <Input
-                id="edit-comment"
-                value={comment}
-                onChange={(e) => setComment(e.target.value)}
-                placeholder="Internal notes"
-                className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10 w-full"
-              />
-            </div>
-          </div>
-
-          <DialogFooter className="grid grid-cols-2 gap-2 pt-4 sm:flex sm:flex-row sm:justify-end">
-            <Button type="button" variant="outline" onClick={onClose} disabled={loading} className="w-full sm:w-auto h-9">
-              Cancel
-            </Button>
-            <Button onClick={handleSaveClick} disabled={loading} className="w-full sm:w-auto h-9 bg-orange-500 hover:bg-orange-600 text-white">
-              Save Changes
-            </Button>
-          </DialogFooter>
+          </Section>
         </div>
+
+        <DialogFooter className="grid grid-cols-2 gap-2 border-t px-5 py-3 sm:flex sm:justify-end">
+          <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
+            Cancel
+          </Button>
+          <Button type="button" onClick={handleSaveClick} disabled={loading}>
+            {loading && <Loader2 className="animate-spin" />}
+            Review changes
+          </Button>
+        </DialogFooter>
       </DialogContent>
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent className="sm:max-w-[400px]">
-          <AlertDialogHeader className="flex flex-col items-center">
-            <AlertDialogTitle className="flex items-center gap-2 text-orange-600">
-              <RefreshCw className="h-5 w-5" />
-              Confirm Changes?
+        <AlertDialogContent className="gap-5 rounded-xl border-border bg-card sm:max-w-[440px]">
+          <AlertDialogHeader className="gap-1 text-left">
+            <AlertDialogTitle className="text-base">
+              Save {changes.length === 1 ? "1 change" : `${changes.length} changes`}?
             </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="pt-2 text-center space-y-2 w-full">
-                <p>
-                  Review your modifications below.
-                </p>
-                <div className="bg-muted/50 rounded-lg border border-dashed p-3 space-y-2 w-full max-h-[250px] overflow-y-auto">
-                  {getChanges().map((change, i) => (
-                    <div key={i} className="text-[13px] flex flex-col gap-0.5 border-b border-dashed border-border/40 last:border-0 pb-2 last:pb-0 text-left">
-                      <span className="font-bold text-orange-600 uppercase tracking-tighter text-[10px]">{change.label}</span>
-                      <div className="flex items-center gap-2 text-foreground/80">
-                        <span className="line-through opacity-50">{change.old}</span>
-                        <span className="text-muted-foreground">→</span>
-                        <span className="font-semibold text-foreground">{change.new}</span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <p className="text-xs text-muted-foreground pt-1">
-                  These changes will be applied to the X-UI panel immediately.
-                </p>
-              </div>
+            <AlertDialogDescription className="text-[13px]">
+              They apply to {client?.email} on the panel straight away.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
-            <AlertDialogCancel disabled={loading} className="rounded-md">Cancel</AlertDialogCancel>
+
+          <ul className="max-h-[260px] divide-y overflow-y-auto rounded-lg border text-[13px]">
+            {changes.map((change) => (
+              <li key={change.label} className="grid gap-0.5 px-3 py-2">
+                <span className="text-xs text-muted-foreground">{change.label}</span>
+                <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="text-muted-foreground line-through decoration-muted-foreground/50">{change.old}</span>
+                  <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" aria-label="to" />
+                  <span className="font-medium">{change.new}</span>
+                </span>
+              </li>
+            ))}
+          </ul>
+
+          <AlertDialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+            <AlertDialogCancel disabled={loading}>Back</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
@@ -358,19 +395,38 @@ export default function EditClientModal({
                 setConfirmOpen(false);
               }}
               disabled={loading || countdown > 0}
-              className="bg-orange-500 hover:bg-orange-600 text-white min-w-[140px] transition-all rounded-md"
+              className="min-w-[132px]"
             >
               {loading ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                <Loader2 className="animate-spin" />
               ) : countdown > 0 ? (
-                `Confirm (${countdown}s)`
+                <span className="tabular-nums">Save ({countdown}s)</span>
               ) : (
-                "Confirm Changes"
+                "Save changes"
               )}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </Dialog>
+  );
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <section className="grid gap-4 py-5">
+      <h3 className="text-sm font-semibold">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="grid min-w-0 content-start gap-1.5">
+      <Label htmlFor={id} className="text-[13px]">{label}</Label>
+      {children}
+      {hint && <p id={`${id}-hint`} className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
   );
 }

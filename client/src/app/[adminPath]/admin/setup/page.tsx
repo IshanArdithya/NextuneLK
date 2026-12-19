@@ -2,15 +2,13 @@
 
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
-import { authClient } from "@/lib/auth-client";
-import api from "@/lib/api";
+import { adminUrl, useSession } from "@/lib/auth";
+import api, { apiError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 
 import { Input } from "@/components/ui/input";
-import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
-import { Loader2, ShieldCheck, Mail, Lock, CheckCircle2 } from "lucide-react";
-import { Alert, AlertDescription } from "@/components/ui/alert";
+import { AlertCircle, CheckCircle2, Loader2 } from "lucide-react";
 
 export default function AdminSetupPage() {
     const [newEmail, setNewEmail] = useState("");
@@ -22,28 +20,24 @@ export default function AdminSetupPage() {
     const [success, setSuccess] = useState(false);
     const router = useRouter();
 
-    const { data: session, isPending } = authClient.useSession();
+    const { user, isPending } = useSession();
 
     useEffect(() => {
-        const secretPath = process.env.NEXT_PUBLIC_ADMIN_URI_PATH || "admin";
-        if (!isPending && !session) {
-            router.push(`/${secretPath}/admin/login`);
-        }
-        if (session?.user && !(session.user as any).needsPasswordChange) {
-            router.push(`/${secretPath}/admin`);
-        }
-    }, [session, isPending, router]);
+        if (isPending || success) return;
+        if (!user) router.replace(adminUrl("/login"));
+        else if (!user.needsPasswordChange) router.replace(adminUrl());
+    }, [user, isPending, success, router]);
 
     const handleUpdate = async (e: React.FormEvent) => {
         e.preventDefault();
 
         if (newPassword !== confirmPassword) {
-            setError("New passwords do not match.");
+            setError("The two passwords don't match.");
             return;
         }
 
-        if (newPassword.length < 8) {
-            setError("New password must be at least 8 characters long.");
+        if (newPassword.length < 10 || !/[a-z]/i.test(newPassword) || !/\d/.test(newPassword)) {
+            setError("Use at least 10 characters, with letters and numbers.");
             return;
         }
 
@@ -51,25 +45,12 @@ export default function AdminSetupPage() {
         setError("");
 
         try {
-            const response = await api.post(
-                "/admin/auth/finalize-setup",
-                { newEmail, newPassword }
-            );
-
-            if (!response.data.success) {
-                setError(response.data.msg || "Failed to finalize setup.");
-                setLoading(false);
-                return;
-            }
+            await api.post("/admin/auth/finalize-setup", { newEmail, newPassword });
 
             setSuccess(true);
-            const secretPath = process.env.NEXT_PUBLIC_ADMIN_URI_PATH || "admin";
-            setTimeout(() => {
-                router.push(`/${secretPath}/admin`);
-            }, 2000);
-
-        } catch (err: any) {
-            setError(err.response?.data?.msg || "An unexpected error occurred.");
+            setTimeout(() => router.replace(adminUrl()), 1500);
+        } catch (err) {
+            setError(apiError(err, "Failed to finalize setup."));
         } finally {
             setLoading(false);
         }
@@ -79,109 +60,97 @@ export default function AdminSetupPage() {
     if (isPending) return null;
 
     return (
-        <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 p-4 bg-[radial-gradient(ellipse_at_bottom,_var(--tw-gradient-stops))] from-emerald-100/30 via-slate-50 to-slate-50 dark:from-emerald-900/10 dark:via-slate-950 dark:to-slate-950">
-            <div className="w-full max-w-lg">
-                <div className="flex flex-col items-center mb-8">
-                    <div className="h-16 w-16 bg-orange-500 rounded-2xl flex items-center justify-center shadow-lg shadow-orange-500/30 mb-4">
-                        <ShieldCheck className="text-white h-8 w-8" />
+        <div className="admin-root flex min-h-dvh flex-col items-center justify-center bg-background px-4 py-10 text-foreground">
+            <div className="w-full max-w-[440px]">
+                <div className="mb-6 flex flex-col items-center gap-3 text-center">
+                    <span aria-hidden className="grid size-9 place-items-center rounded-lg bg-primary text-[15px] font-bold text-primary-foreground">
+                        N
+                    </span>
+                    <div>
+                        <h1 className="text-lg font-semibold tracking-tight">NextuneLK admin</h1>
+                        <p className="mt-0.5 text-sm text-muted-foreground">One more step before you start.</p>
                     </div>
-                    <h1 className="text-3xl font-bold tracking-tight text-slate-900 dark:text-white text-center">Finalize Your Security</h1>
-                    <p className="text-slate-500 dark:text-slate-400 mt-2 text-center max-w-sm">
-                        Welcome to your new dashboard. Please set up your permanent admin credentials to proceed.
-                    </p>
                 </div>
 
-                <Card className="border-none shadow-2xl dark:bg-slate-900/50 backdrop-blur-sm border-t-4 border-t-orange-500">
-                    <CardHeader>
-                        <CardTitle>Account Setup</CardTitle>
-                        <CardDescription>
-                            Configure your permanent administrative access
-                        </CardDescription>
-                    </CardHeader>
+                <div className="rounded-xl border bg-card text-card-foreground shadow-[0_1px_2px_hsl(195_37%_10%/0.04)] dark:shadow-none">
                     {success ? (
-                        <CardContent className="flex flex-col items-center py-12">
-                            <CheckCircle2 className="h-16 w-16 text-orange-500 mb-4 animate-in zoom-in duration-300" />
-                            <h2 className="text-xl font-semibold">Security Setup Complete!</h2>
-                            <p className="text-slate-500 mt-2">Redirecting you to the dashboard...</p>
-                        </CardContent>
+                        <div role="status" className="flex flex-col items-center px-6 py-12 text-center">
+                            <CheckCircle2 className="mb-3 size-8 text-good" aria-hidden />
+                            <h2 className="text-base font-semibold">Your sign-in is saved</h2>
+                            <p className="mt-1 text-sm text-muted-foreground">Taking you to the dashboard.</p>
+                        </div>
                     ) : (
                         <form onSubmit={handleUpdate}>
-                            <CardContent className="space-y-6">
+                            <div className="border-b px-5 pb-4 pt-5 sm:px-6">
+                                <h2 className="text-base font-semibold">Set your own sign-in</h2>
+                                <p className="mt-1 text-[13px] text-muted-foreground">
+                                    Replace the temporary email and password with your own. Use these from now on.
+                                </p>
+                            </div>
+
+                            <div className="grid gap-4 px-5 py-5 sm:px-6">
                                 {error && (
-                                    <Alert variant="destructive">
-                                        <AlertDescription>{error}</AlertDescription>
-                                    </Alert>
+                                    <div role="alert" className="flex items-start gap-2 rounded-lg border border-bad/30 bg-bad/10 px-3 py-2.5 text-[13px] text-bad">
+                                        <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                                        <span>{error}</span>
+                                    </div>
                                 )}
 
-                                <div className="space-y-2">
-                                    <Label htmlFor="new-email">New Admin Email</Label>
-                                    <div className="relative group">
-                                        <Mail className="absolute left-3 top-3 h-4 w-4 text-slate-400 group-focus-within:text-orange-500 transition-colors" />
+                                <div className="grid gap-1.5">
+                                    <Label htmlFor="new-email" className="text-[13px]">Email</Label>
+                                    <Input
+                                        id="new-email"
+                                        type="email"
+                                        autoComplete="username"
+                                        placeholder="you@example.com"
+                                        className="h-10"
+                                        value={newEmail}
+                                        onChange={(e) => setNewEmail(e.target.value)}
+                                        required
+                                    />
+                                </div>
+
+                                <div className="grid gap-4 sm:grid-cols-2">
+                                    <div className="grid content-start gap-1.5">
+                                        <Label htmlFor="new-password" className="text-[13px]">New password</Label>
                                         <Input
-                                            id="new-email"
-                                            type="email"
-                                            placeholder="your-name@nextune.com"
-                                            className="pl-10 h-11 bg-white dark:bg-slate-950"
-                                            value={newEmail}
-                                            onChange={(e) => setNewEmail(e.target.value)}
+                                            id="new-password"
+                                            type="password"
+                                            autoComplete="new-password"
+                                            aria-describedby="new-password-hint"
+                                            className="h-10"
+                                            value={newPassword}
+                                            onChange={(e) => setNewPassword(e.target.value)}
+                                            required
+                                        />
+                                    </div>
+                                    <div className="grid content-start gap-1.5">
+                                        <Label htmlFor="confirm-password" className="text-[13px]">Repeat password</Label>
+                                        <Input
+                                            id="confirm-password"
+                                            type="password"
+                                            autoComplete="new-password"
+                                            className="h-10"
+                                            value={confirmPassword}
+                                            onChange={(e) => setConfirmPassword(e.target.value)}
                                             required
                                         />
                                     </div>
                                 </div>
+                                <p id="new-password-hint" className="-mt-2 text-xs text-muted-foreground">
+                                    At least 10 characters, with letters and numbers.
+                                </p>
+                            </div>
 
-
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <div className="space-y-2">
-                                        <Label htmlFor="new-password">New Password</Label>
-                                        <div className="relative">
-                                            <Lock className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
-                                            <Input
-                                                id="new-password"
-                                                type="password"
-                                                placeholder="••••••••"
-                                                className="pl-10 h-11"
-                                                value={newPassword}
-                                                onChange={(e) => setNewPassword(e.target.value)}
-                                                required
-                                            />
-                                        </div>
-                                    </div>
-                                    <div className="space-y-2">
-                                        <Label htmlFor="confirm-password">Confirm Password</Label>
-                                        <div className="relative">
-                                            <Lock className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
-                                            <Input
-                                                id="confirm-password"
-                                                type="password"
-                                                placeholder="••••••••"
-                                                className="pl-10 h-11"
-                                                value={confirmPassword}
-                                                onChange={(e) => setConfirmPassword(e.target.value)}
-                                                required
-                                            />
-                                        </div>
-                                    </div>
-                                </div>
-                            </CardContent>
-                            <CardFooter>
-                                <Button
-                                    type="submit"
-                                    className="w-full h-12 bg-orange-600 hover:bg-orange-700 text-white font-semibold text-lg"
-                                    disabled={loading}
-                                >
-                                    {loading ? (
-                                        <>
-                                            <Loader2 className="mr-2 h-5 w-5 animate-spin" />
-                                            Securing Account...
-                                        </>
-                                    ) : (
-                                        "Save Credentials & Continue"
-                                    )}
+                            <div className="border-t px-5 py-4 sm:px-6">
+                                <Button type="submit" className="h-10 w-full" disabled={loading}>
+                                    {loading && <Loader2 className="animate-spin" />}
+                                    {loading ? "Saving" : "Save and continue"}
                                 </Button>
-                            </CardFooter>
+                            </div>
                         </form>
                     )}
-                </Card>
+                </div>
             </div>
         </div>
     );

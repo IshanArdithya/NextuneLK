@@ -1,10 +1,11 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import api from "@/lib/api";
+import api, { apiError } from "@/lib/api";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -12,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Badge } from "@/components/ui/badge";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import {
   Select,
@@ -31,32 +32,21 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
-  CreditCard,
-  Plus,
-  Check,
-  X,
-  Loader2,
-  Trash2,
-  Pencil,
-} from "lucide-react";
+import { CreditCard, Plus, Check, Loader2, Trash2, Pencil } from "lucide-react";
 import { useToast } from "@/components/ui/use-toast";
+import { cn } from "@/lib/utils";
+import { formatMoney, type Tone } from "@/lib/admin/clients";
+import { EmptyState, Num, Parts, Pill } from "@/components/admin/kit";
 
 interface Payment {
   id: string;
   customerEmail: string;
   customerName?: string;
   inboundId: number;
+  clientEmail?: string | null;
   quotaGB: number | null;
   amountPaid: number;
+  currency?: string;
   paymentDate: string | null;
   status: string;
   cycleStart: string | null;
@@ -64,6 +54,7 @@ interface Payment {
   isNewClient: boolean;
   notes: string | null;
   createdAt: string;
+  preset?: { name: string } | null;
 }
 
 interface PaymentModalProps {
@@ -71,33 +62,28 @@ interface PaymentModalProps {
   customerId?: string;
   customerName?: string;
   customerEmail?: string;
+  /** The panel client the modal was opened from: only its payments are shown, and new ones are recorded for it. */
+  clientEmail?: string;
   inboundId: number | null;
   onClose: () => void;
 }
 
-function StatusBadge({ status }: { status: string }) {
-  switch (status) {
-    case "PAID":
-      return (
-        <Badge className="bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30 text-[10px]">
-          <Check className="h-3 w-3 mr-1" />
-          Paid
-        </Badge>
-      );
-    case "REFUNDED":
-      return (
-        <Badge variant="secondary" className="text-[10px]">
-          Refunded
-        </Badge>
-      );
-    default:
-      return (
-        <Badge className="bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/30 text-[10px]">
-          <X className="h-3 w-3 mr-1" />
-          Unpaid
-        </Badge>
-      );
-  }
+const statusLabel: Record<string, string> = { PAID: "Paid", UNPAID: "Unpaid", REFUNDED: "Refunded" };
+const statusTone: Record<string, Tone> = { PAID: "good", UNPAID: "warn", REFUNDED: "neutral" };
+
+function StatusBadge({ status, className }: { status: string; className?: string }) {
+  return (
+    <Pill tone={statusTone[status] ?? "warn"} className={className}>
+      {statusLabel[status] ?? "Unpaid"}
+    </Pill>
+  );
+}
+
+function when(iso: string | null) {
+  if (!iso) return "No date";
+  const d = new Date(iso);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: sameYear ? undefined : "numeric" })}, ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
 }
 
 export default function PaymentModal({
@@ -105,11 +91,12 @@ export default function PaymentModal({
   customerId,
   customerName,
   customerEmail,
+  clientEmail,
   inboundId,
   onClose,
 }: PaymentModalProps) {
   const [payments, setPayments] = useState<Payment[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [editingPayment, setEditingPayment] = useState<Payment | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [markPaidConfirmOpen, setMarkPaidConfirmOpen] = useState(false);
@@ -122,7 +109,6 @@ export default function PaymentModal({
 
   React.useEffect(() => {
     if (markPaidConfirmOpen) {
-      setPaidCountdown(2);
       const timer = setInterval(() => {
         setPaidCountdown((prev) => {
           if (prev <= 1) {
@@ -138,7 +124,6 @@ export default function PaymentModal({
 
   React.useEffect(() => {
     if (deleteConfirmOpen) {
-      setDeleteCountdown(3);
       const timer = setInterval(() => {
         setDeleteCountdown((prev) => {
           if (prev <= 1) {
@@ -157,94 +142,110 @@ export default function PaymentModal({
   const [formStatus, setFormStatus] = useState("UNPAID");
   const [formNotes, setFormNotes] = useState("");
 
-  const fetchPayments = async () => {
-    const identifier = customerId || customerEmail;
-    if (!identifier) return;
-    setLoading(true);
-    try {
-      const res = await api.get(`/admin/payments/${identifier}`);
-      if (res.data.success) {
-        setPayments(res.data.obj);
-      }
-    } catch {
-      toast({
-        title: "Error",
-        description: "Failed to fetch payments",
-        variant: "destructive",
-      });
-    } finally {
-      setLoading(false);
-    }
-  };
+  const identifier = customerId || customerEmail;
+  // What the list on screen was loaded for; while it differs, it shows as loading.
+  const listKey = `${identifier ?? ""}|${clientEmail ?? ""}`;
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const loading = !!identifier && loadedFor !== listKey;
 
-  useEffect(() => {
-    if (open && (customerId || customerEmail)) {
-      fetchPayments();
+  // Each time the modal opens it starts on the list, not on a half-filled form.
+  const [wasOpen, setWasOpen] = useState(open);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
       setFormOpen(false);
       setEditingPayment(null);
     }
-  }, [open, customerId, customerEmail]); // eslint-disable-line react-hooks/exhaustive-deps
+  }
+
+  // Bumped after each change to load the list again.
+  const [version, setVersion] = useState(0);
+  const fetchPayments = () => setVersion((v) => v + 1);
+
+  useEffect(() => {
+    if (!open || !identifier) return;
+    let ignore = false;
+    api
+      .get(`/admin/payments/${encodeURIComponent(identifier)}`, {
+        params: clientEmail ? { client: clientEmail } : undefined,
+      })
+      .then((res) => {
+        if (!ignore && res.data.success) setPayments(res.data.obj);
+      })
+      .catch(() => {
+        if (ignore) return;
+        toast({
+          title: "Could not load payments",
+          description: "Try again in a moment.",
+          variant: "destructive",
+        });
+      })
+      .finally(() => {
+        if (!ignore) setLoadedFor(listKey);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [open, identifier, clientEmail, listKey, version, toast]);
 
   const handleMarkAsPaid = async (payment: Payment) => {
     try {
-      await api.put(`/admin/payments/${payment.id}`, {
-        status: "PAID",
-        amountPaid: payment.amountPaid,
-      });
-      toast({ title: "Success", description: "Payment marked as paid" });
+      await api.put(`/admin/payments/${payment.id}`, { status: "PAID" });
+      toast({ title: "Marked as paid", description: formatMoney(payment.amountPaid, payment.currency) });
       fetchPayments();
     } catch {
       toast({
-        title: "Error",
-        description: "Failed to update payment",
+        title: "Could not update the payment",
+        description: "Try again in a moment.",
         variant: "destructive",
       });
     }
   };
 
   const handleSavePayment = async () => {
-    setLoading(true);
+    setSaving(true);
     try {
-      const payload = {
-        customerId,
-        customerEmail,
-        inboundId,
+      const changes = {
         amountPaid: parseFloat(formAmount) || 0,
         status: formStatus,
-        notes: formNotes,
+        notes: formNotes || null,
       };
 
       if (editingPayment) {
-        await api.put(`/admin/payments/${editingPayment.id}`, payload);
-        toast({ title: "Success", description: "Payment record updated" });
+        await api.put(`/admin/payments/${editingPayment.id}`, changes);
+        toast({ title: "Payment saved" });
       } else {
-        await api.post(`/admin/payments`, payload);
-        toast({ title: "Success", description: "Payment record created" });
+        if (!customerId) {
+          toast({ title: "Link a customer first", description: "Payments belong to a customer. Link this client to one, then add the payment.", variant: "destructive" });
+          return;
+        }
+        await api.post(`/admin/payments`, { ...changes, customerId, inboundId: inboundId ?? 0, ...(clientEmail ? { clientEmail } : {}) });
+        toast({ title: "Payment recorded" });
       }
 
       setFormOpen(false);
       setEditingPayment(null);
       fetchPayments();
-    } catch {
+    } catch (err) {
       toast({
-        title: "Error",
-        description: "Failed to save payment",
+        title: "Could not save the payment",
+        description: apiError(err, "Failed to save payment"),
         variant: "destructive",
       });
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
   };
 
   const handleDeletePayment = async (id: string) => {
     try {
       await api.delete(`/admin/payments/${id}`);
-      toast({ title: "Success", description: "Payment record deleted" });
+      toast({ title: "Payment deleted" });
       fetchPayments();
     } catch {
       toast({
-        title: "Error",
-        description: "Failed to delete payment",
+        title: "Could not delete the payment",
+        description: "Try again in a moment.",
         variant: "destructive",
       });
     }
@@ -266,208 +267,159 @@ export default function PaymentModal({
     setFormOpen(true);
   };
 
+  const name = customerName || customerEmail || "this customer";
+  const paidSum = payments.filter((p) => p.status === "PAID").reduce((s, p) => s + p.amountPaid, 0);
+  const unpaidSum = payments.filter((p) => p.status === "UNPAID").reduce((s, p) => s + p.amountPaid, 0);
+  const pendingDelete = payments.find((p) => p.id === pendingDeleteId);
+
   return (
     <>
       <Dialog open={open} onOpenChange={onClose}>
-        <DialogContent className="p-4 sm:p-6 sm:max-w-[600px] max-h-[85vh] overflow-y-auto">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <CreditCard className="h-5 w-5" />
-              Payments
-              <Badge variant="secondary" className="text-xs font-normal">
-                {customerName || customerEmail || "Unnamed Customer"}
-              </Badge>
-            </DialogTitle>
+        <DialogContent className="flex max-h-[85dvh] flex-col gap-0 p-0 sm:max-w-[600px]">
+          <DialogHeader className="border-b px-5 pb-4 pt-5 text-left">
+            <DialogTitle>Payments</DialogTitle>
+            <DialogDescription>
+              {loading || payments.length === 0 ? (
+                name
+              ) : (
+                <Parts
+                  parts={[
+                    name,
+                    <Num key="paid" className="whitespace-nowrap">{formatMoney(paidSum)} paid</Num>,
+                    unpaidSum > 0 && <Num key="unpaid" className="whitespace-nowrap text-warn">{formatMoney(unpaidSum)} unpaid</Num>,
+                  ]}
+                />
+              )}
+            </DialogDescription>
           </DialogHeader>
 
-          {loading ? (
-            <div className="flex justify-center py-8">
-              <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-            </div>
-          ) : (
-            <div className="space-y-4">
-              {payments.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-12 text-muted-foreground bg-muted/20 rounded-xl border border-dashed">
-                  <CreditCard className="h-8 w-8 mb-2 opacity-40" />
-                  <p className="text-sm">No payment records found</p>
-                  <Button variant="link" size="sm" onClick={startAdd} className="text-orange-500">
-                    Add your first record
-                  </Button>
-                </div>
-              ) : (
-                <div className="border rounded-xl overflow-hidden bg-card">
-                  <Table>
-                    <TableHeader>
-                      <TableRow className="bg-muted/30 hover:bg-muted/30">
-                        <TableHead className="text-[10px] uppercase font-bold px-4">Transaction Details</TableHead>
-                        <TableHead className="text-[10px] uppercase font-bold hidden sm:table-cell">Amount</TableHead>
-                        <TableHead className="text-[10px] uppercase font-bold hidden sm:table-cell">Status</TableHead>
-                        <TableHead className="text-[10px] uppercase font-bold hidden sm:table-cell">Notes</TableHead>
-                        <TableHead className="text-[10px] uppercase font-bold text-right px-4">Act</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {payments.map((payment) => (
-                        <TableRow key={payment.id} className="group hover:bg-muted/30 transition-colors border-b last:border-0">
-                          <TableCell className="px-4 py-3">
-                            <div className="flex flex-col gap-1 min-w-0">
-                              <div className="flex items-center gap-1.5 text-[9px] text-muted-foreground font-medium uppercase tracking-tighter">
-                                <span>
-                                  {payment.createdAt
-                                    ? new Date(payment.createdAt).toLocaleDateString("en-US", {
-                                      month: "short",
-                                      day: "numeric",
-                                    })
-                                    : "—"}
-                                </span>
-                                <span>•</span>
-                                <span>
-                                  {payment.createdAt
-                                    ? new Date(payment.createdAt).toLocaleTimeString("en-US", {
-                                      hour: "2-digit",
-                                      minute: "2-digit",
-                                      hour12: true,
-                                    })
-                                    : ""}
-                                </span>
-                              </div>
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            {loading ? (
+              <div className="flex flex-col divide-y">
+                {Array.from({ length: 3 }, (_, i) => (
+                  <div key={i} className="flex items-center gap-3 px-5 py-3.5">
+                    <div className="flex-1 space-y-1.5">
+                      <Skeleton className="h-3.5 w-28" />
+                      <Skeleton className="h-3 w-40" />
+                    </div>
+                    <Skeleton className="h-5 w-14" />
+                  </div>
+                ))}
+              </div>
+            ) : payments.length === 0 ? (
+              <EmptyState icon={<CreditCard />} title="No payments yet">
+                Record what {name} paid, or still owes, for each cycle.
+              </EmptyState>
+            ) : (
+              <ul className="divide-y">
+                {payments.map((payment) => (
+                  <li key={payment.id} className="flex items-center gap-3 py-3 pl-5 pr-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                        <Num className={cn("font-medium", payment.status === "REFUNDED" && "text-muted-foreground line-through")}>
+                          {payment.amountPaid > 0 ? formatMoney(payment.amountPaid, payment.currency) : "No amount"}
+                        </Num>
+                        <StatusBadge status={payment.status} className="h-5 px-1.5 text-[11px]" />
+                      </div>
+                      <Parts
+                        className="mt-1 block truncate text-xs text-muted-foreground"
+                        parts={[
+                          when(payment.createdAt),
+                          payment.preset?.name ?? (payment.isNewClient ? "New client" : "Renewal"),
+                          // From a client: flag the customer's payments that belong to no client.
+                          clientEmail && !payment.clientEmail ? "Not tied to a client" : !clientEmail && payment.clientEmail ? payment.clientEmail : null,
+                          payment.status === "PAID" && payment.paymentDate && payment.paymentDate.slice(0, 10) !== payment.createdAt.slice(0, 10)
+                            ? `Paid ${new Date(payment.paymentDate).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}`
+                            : null,
+                        ]}
+                      />
+                      {payment.notes && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{payment.notes}</p>}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {payment.status === "UNPAID" && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="text-good hover:bg-good/10 hover:text-good"
+                          aria-label="Mark as paid"
+                          title="Mark as paid"
+                          onClick={() => {
+                            setPendingPaidPayment(payment);
+                            setPaidCountdown(2);
+                            setMarkPaidConfirmOpen(true);
+                          }}
+                        >
+                          <Check />
+                        </Button>
+                      )}
+                      <Button variant="ghost" size="icon" aria-label="Edit payment" title="Edit" onClick={() => startEdit(payment)}>
+                        <Pencil />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="text-bad hover:bg-bad/10 hover:text-bad"
+                        aria-label="Delete payment"
+                        title="Delete"
+                        onClick={() => {
+                          setPendingDeleteId(payment.id);
+                          setDeleteCountdown(3);
+                          setDeleteConfirmOpen(true);
+                        }}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
 
-                              <div className="flex items-center gap-2">
-                                <span className="text-sm font-bold tracking-tight text-foreground">
-                                  {payment.amountPaid > 0 ? `LKR ${payment.amountPaid.toLocaleString()}` : "—"}
-                                </span>
-                                <div className="sm:hidden scale-[0.85] origin-left">
-                                  <StatusBadge status={payment.status} />
-                                </div>
-                              </div>
-
-                              {payment.notes && (
-                                <p className="text-[9px] italic text-muted-foreground truncate max-w-[150px] sm:hidden leading-none">
-                                  {payment.notes}
-                                </p>
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell className="text-xs font-medium hidden sm:table-cell px-4">
-                            {payment.amountPaid > 0 ? `LKR ${payment.amountPaid.toLocaleString()}` : "—"}
-                          </TableCell>
-                          <TableCell className="hidden sm:table-cell px-4">
-                            <StatusBadge status={payment.status} />
-                          </TableCell>
-                          <TableCell className="text-xs text-muted-foreground max-w-[120px] truncate hidden sm:table-cell px-4">
-                            {payment.notes || "—"}
-                          </TableCell>
-                          <TableCell className="text-right px-4">
-                            <div className="flex items-center justify-end gap-1">
-                              {payment.status === "UNPAID" && (
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-8 w-8 hover:bg-orange-500/10"
-                                  onClick={() => {
-                                    setPendingPaidPayment(payment);
-                                    setMarkPaidConfirmOpen(true);
-                                  }}
-                                >
-                                  <Check className="h-4 w-4 text-orange-500" />
-                                </Button>
-                              )}
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8"
-                                onClick={() => startEdit(payment)}
-                              >
-                                <Pencil className="h-4 w-4" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 hover:bg-destructive/10"
-                                onClick={() => {
-                                  setPendingDeleteId(payment.id);
-                                  setDeleteConfirmOpen(true);
-                                }}
-                              >
-                                <Trash2 className="h-4 w-4 text-destructive" />
-                              </Button>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
-
-              <Button
-                onClick={startAdd}
-                className="w-full bg-orange-500 hover:bg-orange-600 text-white font-bold h-10 shadow-lg shadow-orange-500/20"
-              >
-                <Plus className="mr-2 h-4 w-4" /> Add Payment Record
-              </Button>
-            </div>
-          )}
+          <DialogFooter className="border-t px-5 py-4">
+            <Button variant="outline" onClick={onClose}>
+              Close
+            </Button>
+            <Button onClick={startAdd} disabled={loading}>
+              <Plus /> Record a payment
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
       <AlertDialog open={markPaidConfirmOpen} onOpenChange={setMarkPaidConfirmOpen}>
-        <AlertDialogContent className="sm:max-w-[400px]">
-          <AlertDialogHeader className="flex flex-col items-center">
-            <AlertDialogTitle className="flex items-center gap-2 text-emerald-600">
-              <Check className="h-5 w-5" />
-              Mark as Paid?
-            </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="pt-2 text-center space-y-2 w-full">
-                <p>
-                  Confirm payment receipt for this client.
-                </p>
-                <div className="bg-muted/50 p-3 rounded-lg text-[13px] border border-dashed border-border/40 text-left w-full">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Client:</span>
-                    <span className="font-semibold text-foreground truncate ml-2">{customerName || customerEmail}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Amount:</span>
-                    <span className="font-bold text-emerald-600">LKR {pendingPaidPayment?.amountPaid.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between pt-1.5 border-t border-dashed border-border/40 mt-1.5">
-                    <span className="text-muted-foreground">Created:</span>
-                    <span className="font-medium text-foreground">
-                      {pendingPaidPayment?.createdAt ? (
-                        <>
-                          {new Date(pendingPaidPayment.createdAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })}
-                          {" • "}
-                          {new Date(pendingPaidPayment.createdAt).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit", hour12: true })}
-                        </>
-                      ) : "—"}
-                    </span>
-                  </div>
-                </div>
-                <p className="text-xs text-muted-foreground pt-1">
-                  This will update the transaction status immediately.
-                </p>
-              </div>
-            </AlertDialogDescription>
+        <AlertDialogContent className="sm:max-w-[420px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Mark as paid?</AlertDialogTitle>
+            <AlertDialogDescription>Only do this once the money has arrived. The status changes straight away.</AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
-            <AlertDialogCancel disabled={loading} className="rounded-md">Cancel</AlertDialogCancel>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-lg border bg-muted/30 px-3.5 py-3 text-[13px]">
+            <dt className="text-muted-foreground">Customer</dt>
+            <dd className="truncate text-right font-medium">{customerName || customerEmail}</dd>
+            <dt className="text-muted-foreground">Recorded</dt>
+            <dd className="text-right">{pendingPaidPayment ? when(pendingPaidPayment.createdAt) : "No date"}</dd>
+            <dt className="text-muted-foreground">Amount</dt>
+            <dd className="text-right font-medium">
+              <Num>{formatMoney(pendingPaidPayment?.amountPaid ?? 0, pendingPaidPayment?.currency)}</Num>
+            </dd>
+          </dl>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={saving}>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
                 if (pendingPaidPayment) handleMarkAsPaid(pendingPaidPayment);
                 setMarkPaidConfirmOpen(false);
               }}
-              disabled={loading || paidCountdown > 0}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white min-w-[140px] transition-all rounded-md"
+              disabled={saving || paidCountdown > 0}
+              className="min-w-[140px]"
             >
-              {loading ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              {saving ? (
+                <Loader2 className="animate-spin" />
               ) : paidCountdown > 0 ? (
-                `Confirm (${paidCountdown}s)`
+                <Num>Mark as paid ({paidCountdown}s)</Num>
               ) : (
-                "Confirm Payment"
+                "Mark as paid"
               )}
             </AlertDialogAction>
           </AlertDialogFooter>
@@ -475,85 +427,87 @@ export default function PaymentModal({
       </AlertDialog>
 
       <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
-        <AlertDialogContent className="sm:max-w-[400px]">
-          <AlertDialogHeader className="flex flex-col items-center">
-            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
-              <Trash2 className="h-5 w-5" />
-              Delete Record?
-            </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="pt-2 text-center space-y-2 w-full">
-                <p>
-                  Are you sure you want to delete this payment record?
-                </p>
-                <div className="bg-muted/50 p-3 rounded-lg text-[13px] border border-dashed border-border/40 text-left w-full">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Amount:</span>
-                    <span className="font-bold text-destructive">
-                      LKR {payments.find(p => p.id === pendingDeleteId)?.amountPaid.toLocaleString()}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Status:</span>
-                    <span className="font-semibold">{payments.find(p => p.id === pendingDeleteId)?.status}</span>
-                  </div>
-                </div>
-                <p className="text-xs text-destructive/80 font-medium pt-1">
-                  This action cannot be undone and will remove the record forever.
-                </p>
-              </div>
-            </AlertDialogDescription>
+        <AlertDialogContent className="sm:max-w-[420px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this payment?</AlertDialogTitle>
+            <AlertDialogDescription>It is removed from {name}&apos;s history for good. This cannot be undone.</AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
-            <AlertDialogCancel disabled={loading} className="rounded-md">Cancel</AlertDialogCancel>
+          {pendingDelete && (
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-lg border bg-muted/30 px-3.5 py-3 text-[13px]">
+              <dt className="text-muted-foreground">Recorded</dt>
+              <dd className="text-right">{when(pendingDelete.createdAt)}</dd>
+              <dt className="text-muted-foreground">Status</dt>
+              <dd className="text-right">{statusLabel[pendingDelete.status] ?? pendingDelete.status}</dd>
+              <dt className="text-muted-foreground">Amount</dt>
+              <dd className="text-right font-medium">
+                <Num>{formatMoney(pendingDelete.amountPaid, pendingDelete.currency)}</Num>
+              </dd>
+            </dl>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={saving}>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
                 if (pendingDeleteId) handleDeletePayment(pendingDeleteId);
                 setDeleteConfirmOpen(false);
               }}
-              disabled={loading || deleteCountdown > 0}
-              className="bg-destructive text-white hover:bg-destructive/90 min-w-[140px] transition-all rounded-md"
+              disabled={saving || deleteCountdown > 0}
+              className="min-w-[140px] bg-bad text-white hover:bg-bad/90"
             >
-              {loading ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              {saving ? (
+                <Loader2 className="animate-spin" />
               ) : deleteCountdown > 0 ? (
-                `Delete (${deleteCountdown}s)`
+                <Num>Delete ({deleteCountdown}s)</Num>
               ) : (
-                "Confirm Deletion"
+                "Delete payment"
               )}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* NEW: Payment Add/Edit Dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
-        <DialogContent className="p-5 sm:max-w-[400px]">
+        <DialogContent className="sm:max-w-[420px]">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              {editingPayment ? <Pencil className="h-5 w-5 text-orange-500" /> : <Plus className="h-5 w-5 text-orange-500" />}
-              {editingPayment ? "Edit Payment" : "New Payment"}
-            </DialogTitle>
+            <DialogTitle>{editingPayment ? "Edit payment" : "Record a payment"}</DialogTitle>
+            <DialogDescription>
+              {editingPayment ? `Recorded ${when(editingPayment.createdAt)} for ${name}.` : `For ${name}.`}
+            </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4 py-2">
-            <div className="space-y-1.5">
-              <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Amount (LKR)</Label>
-              <Input
-                type="number"
-                value={formAmount}
-                onChange={(e) => setFormAmount(e.target.value)}
-                placeholder="0"
-                className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10 text-sm font-semibold"
-                autoFocus
-              />
+          <form
+            id="payment-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!saving && formAmount) void handleSavePayment();
+            }}
+            className="flex flex-col gap-4"
+          >
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="payment-amount">Amount</Label>
+              <div className="relative">
+                <span aria-hidden className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs text-muted-foreground">LKR</span>
+                <Input
+                  id="payment-amount"
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  value={formAmount}
+                  onChange={(e) => setFormAmount(e.target.value)}
+                  placeholder="0"
+                  className="pl-12 tabular-nums"
+                  aria-describedby="payment-amount-help"
+                  autoFocus
+                />
+              </div>
+              <p id="payment-amount-help" className="text-xs text-muted-foreground">In Sri Lankan rupees.</p>
             </div>
 
-            <div className="space-y-1.5">
-              <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Status</Label>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="payment-status">Status</Label>
               <Select value={formStatus} onValueChange={setFormStatus}>
-                <SelectTrigger className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10">
+                <SelectTrigger id="payment-status" className="w-full" aria-describedby="payment-status-help">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -562,31 +516,31 @@ export default function PaymentModal({
                   <SelectItem value="REFUNDED">Refunded</SelectItem>
                 </SelectContent>
               </Select>
+              <p id="payment-status-help" className="text-xs text-muted-foreground">Choose unpaid if the money has not arrived yet.</p>
             </div>
 
-            <div className="space-y-1.5">
-              <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Notes</Label>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="payment-notes">
+                Notes <span className="font-normal text-muted-foreground">(optional)</span>
+              </Label>
               <Textarea
+                id="payment-notes"
                 value={formNotes}
                 onChange={(e) => setFormNotes(e.target.value)}
-                placeholder="Optional notes..."
+                placeholder="Bank transfer, ref 4821"
                 rows={3}
-                className="resize-none bg-muted/40 border-border/40 focus:ring-orange-500/10 text-sm"
+                className="resize-none"
               />
             </div>
-          </div>
+          </form>
 
-          <DialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
-            <Button variant="outline" onClick={() => setFormOpen(false)} disabled={loading} className="h-9">
+          <DialogFooter className="pt-2">
+            <Button variant="outline" onClick={() => setFormOpen(false)} disabled={saving}>
               Cancel
             </Button>
-            <Button
-              onClick={handleSavePayment}
-              disabled={loading || !formAmount}
-              className="bg-orange-500 hover:bg-orange-600 text-white h-9"
-            >
-              {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              {editingPayment ? "Update Record" : "Create Record"}
+            <Button type="submit" form="payment-form" disabled={saving || !formAmount}>
+              {saving && <Loader2 className="animate-spin" />}
+              {editingPayment ? "Save changes" : "Record payment"}
             </Button>
           </DialogFooter>
         </DialogContent>

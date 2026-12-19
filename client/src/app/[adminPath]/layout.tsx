@@ -1,13 +1,4 @@
-
-interface AdminPathLayoutProps {
-  children: React.ReactNode;
-  params: Promise<{ adminPath: string }>;
-}
-
-export default async function AdminPathLayout({
-  children,
-  params,
-}: AdminPathLayoutProps) {
-  // secretPath validation is handled by middleware
+// The secret admin path is checked in proxy.ts before anything here renders.
+export default function AdminPathLayout({ children }: { children: React.ReactNode }) {
   return <>{children}</>;
 }

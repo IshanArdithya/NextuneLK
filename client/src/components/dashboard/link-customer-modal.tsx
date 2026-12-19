@@ -1,15 +1,16 @@
 "use client";
 
 import React, { useState } from "react";
-import api from "@/lib/api";
+import api, { apiError } from "@/lib/api";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
   AlertDialog,
@@ -22,12 +23,14 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { CustomerSearch } from "./customer-search";
-import { Loader2, Link as LinkIcon, User, Unlink } from "lucide-react";
+import { Loader2, Unlink } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Monogram } from "@/components/admin/kit";
 import { useToast } from "@/components/ui/use-toast";
 
 interface LinkCustomerModalProps {
   open: boolean;
-  client: { id: string, xuiId?: string, email: string, inboundId: number, customerName?: string, customerEmail?: string } | null;
+  client: { clientId: number, email: string, customerName?: string | null, customerEmail?: string | null } | null;
   onClose: () => void;
   onSuccess: () => void;
 }
@@ -47,7 +50,6 @@ export default function LinkCustomerModal({
 
   React.useEffect(() => {
     if (unlinkConfirmOpen) {
-      setCountdown(3);
       const timer = setInterval(() => {
         setCountdown((prev) => {
           if (prev <= 1) {
@@ -66,37 +68,32 @@ export default function LinkCustomerModal({
 
     setLoading(true);
     try {
-      // If new, we need to create the customer first OR use a specific link-create endpoint
-      // But standard linkCustomer API expects an email.
-      // Let's use the email from the search or existing record.
-
-      // Support both existing name-only customers and new customers
       const identity = selectedCustomer?.email || selectedCustomer?.name;
 
       if (!identity) {
-        toast({ title: "Error", description: "No customer selected", variant: "destructive" });
+        toast({ title: "Choose a customer", description: "Pick a customer, or type a name to add one.", variant: "destructive" });
         setLoading(false);
         return;
       }
 
       const payload = {
-        xuiId: client.xuiId || client.id,
-        inboundId: client.inboundId, // Pass the inboundId for precise lookup
-        email: identity
+        clientId: client.clientId,
+        clientEmail: client.email,
+        ...(selectedCustomer?.id ? { customerId: selectedCustomer.id } : { customer: identity }),
       };
 
       await api.post(`/admin/client/link`, payload);
 
       toast({
-        title: "Success",
-        description: `Linked ${client.email} to ${selectedCustomer?.name || identity}`,
+        title: "Customer linked",
+        description: `${client.email} now belongs to ${selectedCustomer?.name || identity}.`,
       });
       onSuccess();
       onClose();
-    } catch (err: any) {
+    } catch (err) {
       toast({
-        title: "Error",
-        description: err.response?.data?.message || "Failed to link customer",
+        title: "Could not link",
+        description: apiError(err, "Failed to link customer"),
         variant: "destructive",
       });
     } finally {
@@ -109,20 +106,20 @@ export default function LinkCustomerModal({
     setLoading(true);
     try {
       await api.post(`/admin/client/unlink`, {
-        xuiId: client.xuiId || client.id,
-        inboundId: client.inboundId
+        clientId: client.clientId,
+        clientEmail: client.email,
       });
 
       toast({
-        title: "Success",
-        description: `Unlinked ${client.email} from customer`,
+        title: "Customer unlinked",
+        description: `${client.email} has no customer now.`,
       });
       onSuccess();
       onClose();
-    } catch (err: any) {
+    } catch (err) {
       toast({
-        title: "Error",
-        description: err.response?.data?.message || "Failed to unlink customer",
+        title: "Could not unlink",
+        description: apiError(err, "Failed to unlink customer"),
         variant: "destructive",
       });
     } finally {
@@ -130,24 +127,42 @@ export default function LinkCustomerModal({
     }
   };
 
+  const current = client?.customerName || client?.customerEmail;
+
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-[400px]">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <LinkIcon className="h-5 w-5 text-orange-500" />
-            Link to Customer
+      <DialogContent className="outline-none gap-0 rounded-xl border-border bg-card p-0 sm:max-w-[440px]">
+        <DialogHeader className="gap-1 border-b px-5 pb-4 pr-12 pt-5 text-left">
+          <DialogTitle className="truncate text-base leading-snug">
+            {current ? "Change customer" : "Link to a customer"}
           </DialogTitle>
+          <DialogDescription className="text-[13px]">
+            Who <span className="font-medium text-foreground">{client?.email}</span> belongs to. Needed to renew it and record payments.
+          </DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-4 py-4">
-          <div className="bg-muted/30 p-3 rounded-lg border border-dashed border-border/60 text-[13px] space-y-1">
-            <p className="font-bold text-slate-400 uppercase tracking-wider text-[9px]">Client Info</p>
-            <p className="font-semibold text-foreground">{client?.email}</p>
-          </div>
+        <div className="grid gap-5 px-5 py-5">
+          {current && (
+            <div className="flex items-center gap-3">
+              <Monogram name={current} />
+              <div className="min-w-0 flex-1">
+                <p className="text-xs text-muted-foreground">Linked now</p>
+                <p className="truncate text-sm font-medium">{current}</p>
+              </div>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="shrink-0 text-bad hover:bg-bad/10 hover:text-bad"
+                onClick={() => { setCountdown(3); setUnlinkConfirmOpen(true); }}
+                disabled={loading}
+              >
+                <Unlink /> Unlink
+              </Button>
+            </div>
+          )}
 
-          <div className="space-y-1.5">
-            <Label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Search Customer</Label>
+          <div className={current ? "grid gap-1.5 border-t pt-5" : "grid gap-1.5"}>
+            <Label className="text-[13px]">{current ? "New customer" : "Customer"}</Label>
             <CustomerSearch
               onSelect={(customer, isNewCust, name) => {
                 if (isNewCust) {
@@ -158,72 +173,35 @@ export default function LinkCustomerModal({
                   setIsNew(false);
                 }
               }}
-              placeholder="Start typing name or email..."
+              placeholder="Search by name or email"
             />
-            {(client?.customerEmail || client?.customerName) && (
-              <div className="flex items-center justify-between gap-2 bg-amber-500/5 p-2 rounded-lg border border-amber-500/10">
-                <p className="text-[10px] text-amber-600 font-medium leading-tight flex-1 ml-1">
-                  Currently linked to <span className="font-bold underline">{client.customerName || client.customerEmail}</span>
-                </p>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className="h-7 px-2 text-[10px] text-destructive hover:text-destructive hover:bg-destructive/10 font-bold uppercase tracking-tight"
-                  onClick={() => setUnlinkConfirmOpen(true)}
-                  disabled={loading}
-                >
-                  Unlink
-                </Button>
-              </div>
-            )}
+            <p className="text-xs text-muted-foreground">
+              Type a new name or email to add a customer.
+            </p>
           </div>
         </div>
 
-        <DialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
-          <Button variant="outline" onClick={onClose} className="w-full sm:w-auto h-9">
+        <DialogFooter className="grid grid-cols-2 gap-2 border-t px-5 py-3 sm:flex sm:justify-end">
+          <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            onClick={handleLink}
-            disabled={loading || (!selectedCustomer && !isNew)}
-            className="w-full sm:w-auto h-9 bg-orange-500 hover:bg-orange-600 text-white"
-          >
-            {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-            Confirm Link
+          <Button onClick={handleLink} disabled={loading || (!selectedCustomer && !isNew)}>
+            {loading && <Loader2 className="animate-spin" />}
+            {isNew ? "Add and link" : "Link customer"}
           </Button>
         </DialogFooter>
       </DialogContent>
 
       <AlertDialog open={unlinkConfirmOpen} onOpenChange={setUnlinkConfirmOpen}>
-        <AlertDialogContent className="sm:max-w-[400px]">
-          <AlertDialogHeader className="flex flex-col items-center">
-            <AlertDialogTitle className="flex items-center gap-2 text-destructive text-center">
-              <Unlink className="h-5 w-5" />
-              Unlink Customer?
-            </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="pt-2 text-center space-y-2 w-full">
-                <p>
-                  Are you sure you want to unlink this client?
-                </p>
-                <div className="bg-muted/50 p-3 rounded-lg text-[13px] border border-dashed border-border/40 text-left w-full">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Client:</span>
-                    <span className="font-semibold text-foreground truncate ml-2">{client?.email}</span>
-                  </div>
-                  <div className="flex justify-between pt-1.5 border-t border-dashed border-border/40 mt-1.5">
-                    <span className="text-muted-foreground">Current Customer:</span>
-                    <span className="font-medium text-foreground truncate ml-2">{client?.customerName || client?.customerEmail}</span>
-                  </div>
-                </div>
-                <p className="text-xs text-destructive/80 font-medium pt-1">
-                  The client service will remain active but will no longer be linked.
-                </p>
-              </div>
+        <AlertDialogContent className="gap-5 rounded-xl border-border bg-card sm:max-w-[420px]">
+          <AlertDialogHeader className="gap-1 text-left">
+            <AlertDialogTitle className="text-base">Unlink {current}?</AlertDialogTitle>
+            <AlertDialogDescription className="text-[13px]">
+              {client?.email} keeps working, but you can&apos;t renew it or record payments for it until you link a customer again.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
-            <AlertDialogCancel disabled={loading} className="rounded-md">Cancel</AlertDialogCancel>
+          <AlertDialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+            <AlertDialogCancel disabled={loading}>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
@@ -231,14 +209,14 @@ export default function LinkCustomerModal({
                 setUnlinkConfirmOpen(false);
               }}
               disabled={loading || countdown > 0}
-              className="bg-destructive text-white hover:bg-destructive/90 min-w-[140px] transition-all rounded-md"
+              className={cn(buttonVariants({ variant: "destructive" }), "min-w-[120px]")}
             >
               {loading ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                <Loader2 className="animate-spin" />
               ) : countdown > 0 ? (
-                `Unlink (${countdown}s)`
+                <span className="tabular-nums">Unlink ({countdown}s)</span>
               ) : (
-                "Confirm Unlink"
+                "Unlink"
               )}
             </AlertDialogAction>
           </AlertDialogFooter>

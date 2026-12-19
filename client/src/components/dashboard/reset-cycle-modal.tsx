@@ -1,8 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import axios from "axios";
-import api from "@/lib/api";
+import api, { apiError } from "@/lib/api";
 import {
   Dialog,
   DialogContent,
@@ -15,11 +14,13 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
-import { Badge } from "@/components/ui/badge";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { Loader2, RotateCcw, AlertTriangle, Package } from "lucide-react";
+import { Loader2 } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Num, Parts, Pill } from "@/components/admin/kit";
+import { formatMoney } from "@/lib/admin/clients";
 import { useToast } from "@/components/ui/use-toast";
-import { ClientData } from "./admin-dashboard";
+import type { ClientData } from "@/lib/admin/types";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -30,8 +31,6 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:5000";
 
 interface Preset {
   id: string;
@@ -73,7 +72,6 @@ export default function ResetCycleModal({
 
   React.useEffect(() => {
     if (confirmOpen) {
-      setCountdown(3);
       const timer = setInterval(() => {
         setCountdown((prev) => {
           if (prev <= 1) {
@@ -103,7 +101,14 @@ export default function ResetCycleModal({
           }
         })
         .catch(() => { });
+    }
+  }, [open]);
 
+  // Start from a clean form each time the dialog opens.
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) {
       setPaid(false);
       setTotalGB("");
       setExpiryDate("");
@@ -111,7 +116,7 @@ export default function ResetCycleModal({
       setDurationDays("");
       setCustomAmount("");
     }
-  }, [open]);
+  }
 
   const selectedPreset = presets.find((p) => p.id === selectedPresetId);
 
@@ -124,48 +129,36 @@ export default function ResetCycleModal({
 
       if (!useCustom && selectedPreset) {
         submitData = {
-          inboundId,
-          clientId: client.id,
           email: client.email,
+          inboundId,
           totalGB: selectedPreset.quotaGB,
-          startAfterFirstUse: true,
           startAfterFirstUseDays: selectedPreset.days,
-          paid,
-          amountPaid: selectedPreset.amount,
-          presetId: selectedPreset.id,
+          payment: { paid, amountPaid: selectedPreset.amount, presetId: selectedPreset.id },
         };
       } else {
         submitData = {
-          inboundId,
-          clientId: client.id,
           email: client.email,
+          inboundId,
           totalGB: totalGB ? parseFloat(totalGB) : 0,
-          expiryTime: !startAfterFirstUse && expiryDate ? expiryDate : null,
-          startAfterFirstUse,
-          startAfterFirstUseDays: startAfterFirstUse
-            ? parseInt(durationDays) || 0
-            : 0,
-          paid,
-          amountPaid: customAmount ? parseFloat(customAmount) : 0,
+          ...(startAfterFirstUse
+            ? { startAfterFirstUseDays: parseInt(durationDays) || 0 }
+            : { expiryTime: expiryDate ? new Date(expiryDate).getTime() : 0 }),
+          payment: { paid, amountPaid: customAmount ? parseFloat(customAmount) : 0 },
         };
       }
 
       await api.post("/admin/client/reset-cycle", submitData);
 
       toast({
-        title: "Cycle Reset",
-        description: `Traffic reset for ${client.email}. ${paid ? "Paid" : "Unpaid"
-          } invoice created.`,
+        title: `${client.email} renewed`,
+        description: paid ? "A paid payment was added." : "A payment was added as not paid yet.",
       });
       onClose();
       onSuccess();
     } catch (err) {
-      const msg = axios.isAxiosError(err)
-        ? err.response?.data?.msg || err.message
-        : "Failed to reset cycle";
       toast({
-        title: "Error",
-        description: msg,
+        title: "Could not renew",
+        description: apiError(err, "Failed to renew the client"),
         variant: "destructive",
       });
     } finally {
@@ -173,241 +166,198 @@ export default function ResetCycleModal({
     }
   };
 
+  const planMode = presets.length > 0 && !useCustom;
+  const newLimit = planMode && selectedPreset ? `${selectedPreset.quotaGB} GB` : parseFloat(totalGB) > 0 ? `${parseFloat(totalGB)} GB` : "Same as now";
+  const newEnd = planMode && selectedPreset
+    ? `${selectedPreset.days} days from next connection`
+    : startAfterFirstUse
+      ? `${parseInt(durationDays) || 0} days from next connection`
+      : expiryDate
+        ? new Date(expiryDate).toLocaleString("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
+        : "No end date";
+  const price = planMode && selectedPreset ? selectedPreset.amount : parseFloat(customAmount) || 0;
+  const customer = client?.customerName || client?.customerEmail;
+
   return (
     <Dialog open={open} onOpenChange={onClose}>
-      <DialogContent className="sm:max-w-[480px] max-h-[90vh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <RotateCcw className="h-5 w-5" />
-            Reset Cycle
-          </DialogTitle>
-          <DialogDescription>
-            Reset traffic and create a new invoice for this client.
+      <DialogContent className="outline-none flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden rounded-xl border-border bg-card p-0 sm:max-w-[500px]">
+        <DialogHeader className="gap-1 border-b px-5 pb-4 pr-12 pt-5 text-left">
+          <DialogTitle className="truncate text-base leading-snug">Renew {client?.email ?? "client"}</DialogTitle>
+          <DialogDescription className="text-[13px]">
+            Data used goes back to zero, the new limit and end date apply, and the client is turned on.
+            A payment is added{customer ? <> for <span className="font-medium text-foreground">{customer}</span></> : null}.
           </DialogDescription>
         </DialogHeader>
 
-        {client && (
-          <div className="rounded-lg bg-amber-500/10 border border-amber-500/20 p-3 flex items-start gap-2">
-            <AlertTriangle className="h-4 w-4 text-amber-500 mt-0.5 shrink-0" />
-            <div className="text-xs text-amber-700 dark:text-amber-400">
-              <p className="font-medium">
-                This marks as a new client/tunnel
-              </p>
-              <p className="mt-0.5 opacity-80">
-                Client:{" "}
-                <Badge variant="outline" className="text-[10px] ml-1">
-                  {client.email}
-                </Badge>
-              </p>
+        <div className="min-h-0 flex-1 divide-y overflow-y-auto px-5">
+          <section className="grid gap-4 py-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-sm font-semibold">New plan</h3>
+              {presets.length > 0 && (
+                <div role="radiogroup" aria-label="How to set the plan" className="inline-flex rounded-lg border bg-muted/50 p-0.5">
+                  {[
+                    { custom: false, label: "Saved plan" },
+                    { custom: true, label: "Custom" },
+                  ].map((o) => (
+                    <button
+                      key={o.label}
+                      type="button"
+                      role="radio"
+                      aria-checked={useCustom === o.custom}
+                      onClick={() => setUseCustom(o.custom)}
+                      className={cn(
+                        "h-8 rounded-md px-3 text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                        useCustom === o.custom ? "bg-card font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {o.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
-          </div>
-        )}
 
-        <div className="space-y-5 pt-4 pb-0">
-          {/* Preset Selection */}
-          {presets.length > 0 && (
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                  <Package className="inline h-3 w-3 mr-1" />
-                  Preset
-                </Label>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  className="h-6 text-[10px]"
-                  onClick={() => setUseCustom(!useCustom)}
-                >
-                  {useCustom ? "Use Preset" : "Custom"}
-                </Button>
-              </div>
-
-              {!useCustom && (
-                <RadioGroup
-                  value={selectedPresetId}
-                  onValueChange={setSelectedPresetId}
-                  className="grid grid-cols-1 gap-2"
-                >
+            {planMode && (
+              <>
+                <RadioGroup value={selectedPresetId} onValueChange={setSelectedPresetId} aria-label="Saved plan" className="gap-2">
                   {presets.map((preset) => (
                     <Label
                       key={preset.id}
                       htmlFor={`preset-${preset.id}`}
-                      className={`flex items-center gap-3 rounded-lg border p-3 cursor-pointer transition-colors ${selectedPresetId === preset.id
-                          ? "border-orange-500 bg-orange-500/5"
-                          : "border-border hover:border-foreground/20"
-                        }`}
+                      className="flex min-h-12 cursor-pointer items-center gap-3 rounded-lg border px-3 py-2.5 font-normal transition-colors hover:bg-muted/40 has-[[data-state=checked]]:border-primary has-[[data-state=checked]]:bg-accent/40"
                     >
-                      <RadioGroupItem
-                        value={preset.id}
-                        id={`preset-${preset.id}`}
-                      />
-                      <div className="flex-1 flex items-center justify-between">
-                        <span className="text-sm font-medium">
-                          {preset.name}
+                      <RadioGroupItem value={preset.id} id={`preset-${preset.id}`} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm font-medium">{preset.name}</span>
+                        <span className="block text-xs text-muted-foreground">
+                          <Parts parts={[`${preset.quotaGB} GB`, `${preset.days} days`]} />
                         </span>
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                          <Badge variant="outline" className="text-[10px]">
-                            {preset.quotaGB} GB
-                          </Badge>
-                          <Badge variant="outline" className="text-[10px]">
-                            {preset.days}d
-                          </Badge>
-                          <Badge className="text-[10px] bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/30">
-                            Rs. {preset.amount}
-                          </Badge>
-                        </div>
-                      </div>
+                      </span>
+                      <Num className="shrink-0 text-sm font-medium">{formatMoney(preset.amount, preset.currency || "LKR")}</Num>
                     </Label>
                   ))}
                 </RadioGroup>
-              )}
-            </div>
-          )}
+                <p className="text-xs text-muted-foreground">A saved plan&apos;s days start counting from the client&apos;s next connection.</p>
+              </>
+            )}
 
-          {(useCustom || presets.length === 0) && (
-            <div className="space-y-4">
-              <h4 className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">
-                Custom Settings
-              </h4>
-              <div className="space-y-1.5">
-                <Label htmlFor="reset-totalGB" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">New Quota (GB)</Label>
-                <Input
-                  id="reset-totalGB"
-                  type="number"
-                  value={totalGB}
-                  onChange={(e) => setTotalGB(e.target.value)}
-                  placeholder="0 = Unlimited"
-                  className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
-                />
-              </div>
+            {!planMode && (
+              <div className="grid gap-4">
+                <div className="grid grid-cols-2 gap-3">
+                  <Field id="reset-totalGB" label="Data limit (GB)" hint="Leave empty to keep the current limit.">
+                    <Input
+                      id="reset-totalGB"
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      value={totalGB}
+                      onChange={(e) => setTotalGB(e.target.value)}
+                      placeholder="e.g. 100"
+                      aria-describedby="reset-totalGB-hint"
+                    />
+                  </Field>
+                  <Field id="reset-amount" label="Price (LKR)" hint="What the customer pays.">
+                    <Input
+                      id="reset-amount"
+                      type="number"
+                      inputMode="decimal"
+                      min={0}
+                      value={customAmount}
+                      onChange={(e) => setCustomAmount(e.target.value)}
+                      placeholder="0"
+                      aria-describedby="reset-amount-hint"
+                    />
+                  </Field>
+                </div>
 
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="space-y-0.5">
-                    <Label className="text-sm font-bold">Start after first use</Label>
-                    <p className="text-[10px] text-muted-foreground leading-tight">
-                      Activation starts only when the client first connects
+                <div className="flex items-start justify-between gap-4">
+                  <div className="min-w-0">
+                    <Label htmlFor="reset-first-use" className="text-[13px]">Start on next connection</Label>
+                    <p id="reset-first-use-hint" className="mt-1 text-xs text-muted-foreground">
+                      The days count from the client&apos;s next connection instead of a fixed date.
                     </p>
                   </div>
-                  <Switch
-                    checked={startAfterFirstUse}
-                    onCheckedChange={setStartAfterFirstUse}
-                    className="data-[state=checked]:bg-orange-500"
-                  />
+                  <Switch id="reset-first-use" checked={startAfterFirstUse} onCheckedChange={setStartAfterFirstUse} aria-describedby="reset-first-use-hint" className="mt-0.5" />
                 </div>
+
                 {startAfterFirstUse ? (
-                  <div className="space-y-1.5 pt-3 border-t border-dashed border-border/40">
-                    <Label htmlFor="reset-durationDays" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Duration (Days)</Label>
+                  <Field id="reset-durationDays" label="Days" hint="How long the new cycle lasts once it starts.">
                     <Input
                       id="reset-durationDays"
                       type="number"
+                      inputMode="numeric"
+                      min={0}
                       value={durationDays}
                       onChange={(e) => setDurationDays(e.target.value)}
                       placeholder="e.g. 30"
-                      className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
+                      aria-describedby="reset-durationDays-hint"
                     />
-                  </div>
+                  </Field>
                 ) : (
-                  <div className="space-y-1.5 pt-3 border-t border-dashed border-border/40">
-                    <Label htmlFor="reset-expiryDate" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">New Expiry Date</Label>
+                  <Field id="reset-expiryDate" label="New end date" hint="Leave empty for no end date.">
                     <Input
                       id="reset-expiryDate"
                       type="datetime-local"
                       value={expiryDate}
                       onChange={(e) => setExpiryDate(e.target.value)}
-                      className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
+                      aria-describedby="reset-expiryDate-hint"
                     />
-                  </div>
+                  </Field>
                 )}
               </div>
+            )}
+          </section>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="reset-amount" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Amount (LKR)</Label>
-                <Input
-                  id="reset-amount"
-                  type="number"
-                  value={customAmount}
-                  onChange={(e) => setCustomAmount(e.target.value)}
-                  placeholder="0"
-                  className="h-9 bg-muted/40 border-border/40 focus:ring-orange-500/10"
-                />
+          <section className="py-5">
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <Label htmlFor="reset-paid" className="text-sm font-semibold">Already paid</Label>
+                <p id="reset-paid-hint" className="mt-1 text-xs text-muted-foreground">
+                  Turn on if the customer has paid. Otherwise the payment is saved as not paid yet.
+                </p>
               </div>
+              <Switch id="reset-paid" checked={paid} onCheckedChange={setPaid} aria-describedby="reset-paid-hint" className="mt-0.5" />
             </div>
-          )}
-
-          {/* Paid Toggle */}
-          <div className="rounded-xl border border-dashed p-3 flex items-center justify-between bg-muted/30 border-border/60">
-            <div>
-              <Label className="text-sm font-bold">Mark as Paid</Label>
-              <p className="text-[10px] text-muted-foreground mt-0.5 leading-tight">
-                Create a paid invoice immediately
-              </p>
-            </div>
-            <Switch 
-              checked={paid} 
-              onCheckedChange={setPaid} 
-              className="data-[state=checked]:bg-orange-500"
-            />
-          </div>
-
-          <DialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
-            <Button type="button" variant="outline" onClick={onClose} disabled={loading} className="w-full sm:w-auto h-9">
-              Cancel
-            </Button>
-            <Button 
-              type="button" 
-              onClick={() => setConfirmOpen(true)}
-              disabled={loading}
-              className="w-full sm:w-auto bg-orange-500 hover:bg-orange-600 text-white h-9"
-            >
-              {loading && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
-              Reset & Create Invoice
-            </Button>
-          </DialogFooter>
+          </section>
         </div>
+
+        <DialogFooter className="grid grid-cols-2 gap-2 border-t px-5 py-3 sm:flex sm:justify-end">
+          <Button type="button" variant="outline" onClick={onClose} disabled={loading}>
+            Cancel
+          </Button>
+          <Button type="button" onClick={() => { setCountdown(3); setConfirmOpen(true); }} disabled={loading || (planMode && !selectedPreset)}>
+            {loading && <Loader2 className="animate-spin" />}
+            Review renewal
+          </Button>
+        </DialogFooter>
       </DialogContent>
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent className="sm:max-w-[400px]">
-          <AlertDialogHeader className="flex flex-col items-center">
-            <AlertDialogTitle className="flex items-center gap-2 text-orange-600">
-              <RotateCcw className="h-5 w-5" />
-              Reset Cycle?
-            </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="pt-2 text-center space-y-2 w-full">
-                <p>
-                  Confirm traffic reset for <strong>{client?.email}</strong>.
-                </p>
-                <div className="bg-muted/50 p-3 rounded-lg text-[13px] border border-dashed border-border/40 text-left w-full">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">New Quota:</span>
-                    <span className="font-semibold text-foreground">
-                      {!useCustom && selectedPreset ? `${selectedPreset.quotaGB} GB` : (totalGB ? `${totalGB} GB` : "Unlimited")}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Price:</span>
-                    <span className="font-bold text-orange-600">
-                      LKR {!useCustom && selectedPreset ? selectedPreset.amount : (customAmount || "0")}
-                    </span>
-                  </div>
-                  <div className="flex justify-between pt-1.5 border-t border-dashed border-border/40 mt-1.5">
-                    <span className="text-muted-foreground">Status:</span>
-                    <span className={`font-black text-[11px] uppercase ${paid ? "text-emerald-600" : "text-orange-600"}`}>
-                      {paid ? "Paid (Manual)" : "Unpaid (Invoice)"}
-                    </span>
-                  </div>
-                </div>
-                <p className="text-xs text-muted-foreground pt-1">
-                  This will reset bandwidth usage and set a new expiry date.
-                </p>
-              </div>
+        <AlertDialogContent className="gap-5 rounded-xl border-border bg-card sm:max-w-[440px]">
+          <AlertDialogHeader className="gap-1 text-left">
+            <AlertDialogTitle className="truncate text-base">Renew {client?.email}?</AlertDialogTitle>
+            <AlertDialogDescription className="text-[13px]">
+              Data used goes back to zero on the panel straight away. This can&apos;t be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
-            <AlertDialogCancel disabled={loading} className="rounded-md">Cancel</AlertDialogCancel>
+
+          <dl className="divide-y rounded-lg border text-[13px]">
+            {planMode && selectedPreset && <Row label="Plan" value={selectedPreset.name} />}
+            <Row label="Data limit" value={newLimit} />
+            <Row label="Ends" value={newEnd} />
+            <Row
+              label="Payment"
+              value={
+                <span className="inline-flex items-center gap-2">
+                  <Num>{formatMoney(price)}</Num>
+                  <Pill tone={paid ? "good" : "warn"}>{paid ? "Paid" : "Not paid"}</Pill>
+                </span>
+              }
+            />
+          </dl>
+
+          <AlertDialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+            <AlertDialogCancel disabled={loading}>Back</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
@@ -415,19 +365,38 @@ export default function ResetCycleModal({
                 setConfirmOpen(false);
               }}
               disabled={loading || countdown > 0}
-              className="bg-orange-500 hover:bg-orange-600 text-white min-w-[140px] transition-all rounded-md"
+              className="min-w-[132px]"
             >
               {loading ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                <Loader2 className="animate-spin" />
               ) : countdown > 0 ? (
-                `Confirm (${countdown}s)`
+                <span className="tabular-nums">Renew ({countdown}s)</span>
               ) : (
-                "Confirm Reset"
+                "Renew now"
               )}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
     </Dialog>
+  );
+}
+
+function Field({ id, label, hint, children }: { id: string; label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="grid min-w-0 content-start gap-1.5">
+      <Label htmlFor={id} className="text-[13px]">{label}</Label>
+      {children}
+      {hint && <p id={`${id}-hint`} className="text-xs text-muted-foreground">{hint}</p>}
+    </div>
+  );
+}
+
+function Row({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 px-3 py-2">
+      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 truncate text-right font-medium">{value}</dd>
+    </div>
   );
 }

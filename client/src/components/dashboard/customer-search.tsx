@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Check, ChevronsUpDown, UserPlus, Search, User } from "lucide-react";
+import { Check, ChevronsUpDown, UserPlus, User } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,7 +24,7 @@ interface Customer {
   name: string | null;
   email: string | null;
   unpaidCount?: number;
-  linkedServices?: any[];
+  linkedClients?: unknown[];
 }
 
 interface CustomerSearchProps {
@@ -37,27 +37,21 @@ export function CustomerSearch({ onSelect, defaultValue, placeholder }: Customer
   const [open, setOpen] = React.useState(false);
   const [value, setValue] = React.useState(defaultValue || "");
   const [customers, setCustomers] = React.useState<Customer[]>([]);
-  const [loading, setLoading] = React.useState(false);
   const [searchValue, setSearchValue] = React.useState("");
   const [newCustomerName, setNewCustomerName] = React.useState<string | null>(null);
 
-  const fetchCustomers = React.useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await api.get("/admin/customers?limit=1000&sortBy=name");
-      if (res.data.success) {
-        setCustomers(res.data.obj);
-      }
-    } catch (error) {
-      console.error("Failed to fetch customers", error);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
   React.useEffect(() => {
-    fetchCustomers();
-  }, [fetchCustomers]);
+    let ignore = false;
+    api
+      .get("/admin/customers?limit=1000&sortBy=name")
+      .then((res) => {
+        if (!ignore && res.data.success) setCustomers(res.data.obj);
+      })
+      .catch((error) => console.error("Failed to fetch customers", error));
+    return () => {
+      ignore = true;
+    };
+  }, []);
 
   const selectedCustomer = customers.find((c) => c.id === value);
   const displayValue = selectedCustomer 
@@ -68,18 +62,19 @@ export function CustomerSearch({ onSelect, defaultValue, placeholder }: Customer
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
+          type="button"
           variant="outline"
           role="combobox"
           aria-expanded={open}
           className="w-full justify-between font-normal"
         >
           {displayValue ? (
-            <div className="flex items-center gap-2 truncate">
-              <User className="h-4 w-4 text-orange-500" />
-              <span>{displayValue}</span>
+            <div className="flex min-w-0 items-center gap-2">
+              <User className="h-4 w-4 text-muted-foreground" />
+              <span className="truncate">{displayValue}</span>
             </div>
           ) : (
-            <span className="text-muted-foreground">{placeholder || "Select customer..."}</span>
+            <span className="text-muted-foreground">{placeholder || "Choose a customer"}</span>
           )}
           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
         </Button>
@@ -87,15 +82,16 @@ export function CustomerSearch({ onSelect, defaultValue, placeholder }: Customer
       <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
         <Command shouldFilter={false}>
           <CommandInput 
-            placeholder="Search name or email..." 
+            placeholder="Search name or email"
             value={searchValue}
             onValueChange={setSearchValue}
           />
           <CommandList>
             <CommandEmpty className="py-2 px-4">
               <Button
+                type="button"
                 variant="ghost"
-                className="w-full justify-start gap-2 h-9 px-2 text-orange-500 hover:text-orange-600 hover:bg-orange-50 dark:hover:bg-orange-500/10"
+                className="h-9 w-full justify-start gap-2 px-2 text-brand hover:bg-brand-soft hover:text-brand"
                 onClick={() => {
                   setNewCustomerName(searchValue);
                   setValue("");
@@ -104,7 +100,7 @@ export function CustomerSearch({ onSelect, defaultValue, placeholder }: Customer
                 }}
               >
                 <UserPlus className="h-4 w-4" />
-                <span>Create new customer "{searchValue}"</span>
+                <span className="truncate">Add new customer “{searchValue}”</span>
               </Button>
             </CommandEmpty>
             <CommandGroup>
@@ -128,17 +124,17 @@ export function CustomerSearch({ onSelect, defaultValue, placeholder }: Customer
                 >
                   <div className="flex flex-col">
                     <span className="font-medium">{customer.name || "Unnamed"}</span>
-                    <span className="text-[10px] text-muted-foreground">{customer.email || "No email"}</span>
+                    <span className="text-xs text-muted-foreground">{customer.email || "No email"}</span>
                   </div>
                   <div className="flex items-center gap-2">
                     {customer.unpaidCount ? (
-                      <span className="text-[10px] bg-red-100 text-red-600 px-1.5 py-0.5 rounded-full dark:bg-red-500/20">
+                      <span className="rounded-md bg-bad/12 px-1.5 py-0.5 text-[11px] font-medium text-bad">
                         {customer.unpaidCount} unpaid
                       </span>
                     ) : null}
-                    {customer.linkedServices && customer.linkedServices.length > 0 && (
-                      <span className="text-[10px] bg-blue-100 text-blue-600 px-1.5 py-0.5 rounded-full dark:bg-blue-500/20">
-                        {customer.linkedServices.length} {customer.linkedServices.length === 1 ? 'client' : 'clients'}
+                    {customer.linkedClients && customer.linkedClients.length > 0 && (
+                      <span className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+                        {customer.linkedClients.length} {customer.linkedClients.length === 1 ? 'client' : 'clients'}
                       </span>
                     )}
                     <Check
@@ -152,7 +148,7 @@ export function CustomerSearch({ onSelect, defaultValue, placeholder }: Customer
               ))}
             </CommandGroup>
             {searchValue && !customers.some(c => c.name === searchValue || c.email === searchValue) && (
-               <CommandGroup heading="Actions">
+               <CommandGroup heading="New customer">
                  <CommandItem
                    onSelect={() => {
                      setNewCustomerName(searchValue);
@@ -160,10 +156,10 @@ export function CustomerSearch({ onSelect, defaultValue, placeholder }: Customer
                      onSelect(null, true, searchValue);
                      setOpen(false);
                    }}
-                   className="text-orange-500"
+                   className="text-brand data-[selected=true]:text-brand"
                  >
-                   <UserPlus className="mr-2 h-4 w-4" />
-                   Create new "{searchValue}"
+                   <UserPlus className="mr-2 h-4 w-4 text-brand" />
+                   Add new customer “{searchValue}”
                  </CommandItem>
                </CommandGroup>
             )}

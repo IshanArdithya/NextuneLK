@@ -1,43 +1,22 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
-import api from "@/lib/api";
-import { motion, AnimatePresence } from "framer-motion";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
+import React, { useState, useEffect } from "react";
+import api, { apiError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-} from "@/components/ui/card";
 import {
   Search,
   Download,
-  Filter,
-  CheckCircle2,
-  Clock,
-  Banknote,
-  Wallet,
-  Receipt,
-  MoreVertical,
   Trash2,
   Check,
   RefreshCw,
   Loader2,
   CreditCard,
-  ArrowUpDown,
+  MoreHorizontal,
+  X,
   Calendar as CalendarIcon,
-  Mail,
-  User,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -53,12 +32,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
-import {
   AlertDialog,
   AlertDialogAction,
   AlertDialogCancel,
@@ -69,7 +42,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/components/ui/use-toast";
-import { format, startOfMonth, subDays, endOfDay, startOfDay } from "date-fns";
+import { format, startOfMonth, subDays } from "date-fns";
 import {
   Dialog,
   DialogContent,
@@ -85,6 +58,10 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
+import { formatMoney } from "@/lib/admin/clients";
+import type { Tone } from "@/lib/admin/clients";
+import { EmptyState, Monogram, Num, PageHeader, Parts, Pill } from "@/components/admin/kit";
 
 interface Transaction {
   id: string;
@@ -96,6 +73,7 @@ interface Transaction {
     email: string | null;
     status: string;
   } | null;
+  preset?: { name: string } | null;
   inboundId: number;
   amountPaid: number;
   currency?: string;
@@ -106,10 +84,54 @@ interface Transaction {
   isNewClient: boolean;
 }
 
+const statusLabel: Record<string, string> = { PAID: "Paid", UNPAID: "Unpaid", REFUNDED: "Refunded" };
+const statusTone: Record<string, Tone> = { PAID: "good", UNPAID: "warn", REFUNDED: "neutral" };
+
+function StatusPill({ status, className }: { status: string; className?: string }) {
+  return (
+    <Pill tone={statusTone[status] ?? "neutral"} className={className}>
+      {statusLabel[status] ?? status}
+    </Pill>
+  );
+}
+
+function who(t: Transaction) {
+  return t.customer?.name || t.customerName || t.customer?.email || t.customerEmail || "Unknown customer";
+}
+
+function whoEmail(t: Transaction) {
+  const email = t.customer?.email || t.customerEmail;
+  return email && email !== who(t) ? email : null;
+}
+
+/** What the payment was for: its plan, else a new client or a renewal. */
+function what(t: Transaction) {
+  return t.preset?.name ?? (t.isNewClient ? "New client" : "Renewal");
+}
+
+function day(iso: string, withYear = true) {
+  return new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: withYear ? "numeric" : undefined });
+}
+
+function dayTime(iso: string) {
+  const d = new Date(iso);
+  return `${day(iso)}, ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}`;
+}
+
+const quickRanges = [
+  { id: "THIS_MONTH", label: "This month" },
+  { id: "LAST_30", label: "Last 30 days" },
+  { id: "ALL_TIME", label: "All time" },
+] as const;
+
 export default function TransactionsPage() {
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [total, setTotal] = useState<number | null>(null);
+  // The filters the list on screen was loaded for; while they differ from the
+  // current ones the list shows as loading.
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [sortBy, setSortBy] = useState("newest");
@@ -133,37 +155,49 @@ export default function TransactionsPage() {
   const [selectedQuickRange, setSelectedQuickRange] = useState<string>("THIS_MONTH");
   const [isExporting, setIsExporting] = useState(false);
 
-  const fetchTransactions = useCallback(async (isRefresh = false) => {
-    try {
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
+  // Wait for a pause in typing before searching, so each key does not reload the list.
+  useEffect(() => {
+    const t = setTimeout(() => setSearch(query.trim()), 300);
+    return () => clearTimeout(t);
+  }, [query]);
 
-      const res = await api.get("/admin/payments/all", {
-        params: {
-          status: statusFilter,
-          email: search,
-          sortBy,
-          limit: 100
-        }
-      });
-      if (res.data.success) {
-        setTransactions(res.data.obj);
-      }
-    } catch (err) {
-      toast({
-        title: "Error",
-        description: "Failed to fetch transactions",
-        variant: "destructive",
-      });
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [search, statusFilter, sortBy, toast]);
+  const filterKey = JSON.stringify([statusFilter, search, sortBy]);
+  const loading = loadedFor !== filterKey;
+
+  // Bumped to load the list again with the same filters.
+  const [version, setVersion] = useState(0);
+  const fetchTransactions = (isRefresh = false) => {
+    if (isRefresh) setRefreshing(true);
+    setVersion((v) => v + 1);
+  };
 
   useEffect(() => {
-    fetchTransactions();
-  }, [fetchTransactions]);
+    let ignore = false;
+    const key = JSON.stringify([statusFilter, search, sortBy]);
+    api
+      .get("/admin/payments/all", { params: { status: statusFilter, email: search, sortBy, limit: 100 } })
+      .then((res) => {
+        if (ignore || !res.data.success) return;
+        setTransactions(res.data.obj);
+        setTotal(res.data.pagination?.total ?? null);
+      })
+      .catch((err) => {
+        if (ignore) return;
+        toast({
+          title: "Could not load payments",
+          description: apiError(err, "Failed to fetch transactions"),
+          variant: "destructive",
+        });
+      })
+      .finally(() => {
+        if (ignore) return;
+        setLoadedFor(key);
+        setRefreshing(false);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, [search, statusFilter, sortBy, version, toast]);
 
   useEffect(() => {
     let timer: NodeJS.Timeout;
@@ -177,16 +211,13 @@ export default function TransactionsPage() {
 
   const handleMarkAsPaid = async (payment: Transaction) => {
     try {
-      await api.put(`/admin/payments/${payment.id}`, {
-        status: "PAID",
-        amountPaid: payment.amountPaid,
-      });
-      toast({ title: "Success", description: "Payment marked as paid" });
+      await api.put(`/admin/payments/${payment.id}`, { status: "PAID" });
+      toast({ title: "Marked as paid", description: `${formatMoney(payment.amountPaid, payment.currency)} from ${who(payment)}` });
       fetchTransactions(true);
-    } catch {
+    } catch (err) {
       toast({
-        title: "Error",
-        description: "Failed to update payment",
+        title: "Could not update the payment",
+        description: apiError(err, "Failed to update payment"),
         variant: "destructive",
       });
     }
@@ -203,13 +234,13 @@ export default function TransactionsPage() {
     setIsDeleting(true);
     try {
       await api.delete(`/admin/payments/${pendingDelete.id}`);
-      toast({ title: "Success", description: "Transaction deleted" });
+      toast({ title: "Payment deleted" });
       setDeleteConfirmOpen(false);
       fetchTransactions(true);
     } catch {
       toast({
-        title: "Error",
-        description: "Failed to delete transaction",
+        title: "Could not delete the payment",
+        description: "Try again in a moment.",
         variant: "destructive",
       });
     } finally {
@@ -223,22 +254,23 @@ export default function TransactionsPage() {
       const res = await api.get("/admin/payments/all", {
         params: {
           status: exportStatus,
-          startDate: exportRange.from ? startOfDay(exportRange.from).toISOString() : undefined,
-          endDate: exportRange.to ? endOfDay(exportRange.to).toISOString() : undefined,
-          limit: 1000,
+          startDate: exportRange.from ? format(exportRange.from, "yyyy-MM-dd") : undefined,
+          endDate: exportRange.to ? format(exportRange.to, "yyyy-MM-dd") : undefined,
+          tz: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          limit: 10000,
         },
       });
 
       if (res.data.success) {
-        const data = res.data.obj;
+        const data: Transaction[] = res.data.obj;
         if (data.length === 0) {
-          toast({ title: "No Data", description: "No transactions found for the selected range." });
+          toast({ title: "Nothing to export", description: "No payments in that range." });
           return;
         }
 
         // Generate CSV
         const headers = ["ID", "Email", "Amount", "Status", "Date", "Notes", "Is New Client"];
-        const rows = data.map((t: any) => [
+        const rows = data.map((t) => [
           t.id,
           t.customerEmail || "N/A",
           t.amountPaid,
@@ -250,443 +282,254 @@ export default function TransactionsPage() {
 
         const csvContent = [
           headers.join(","),
-          ...rows.map((r: any[]) => r.map(val => `"${val}"`).join(",")),
+          ...rows.map((r) => r.map(val => `"${val}"`).join(",")),
         ].join("\n");
 
         const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
         const url = URL.createObjectURL(blob);
         const link = document.createElement("a");
         link.setAttribute("href", url);
-        link.setAttribute("download", `nextune-transactions-${format(new Date(), "yyyy-MM-dd")}.csv`);
+        link.setAttribute("download", `nextune-payments-${format(new Date(), "yyyy-MM-dd")}.csv`);
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
 
-        toast({ title: "Export Success", description: `Downloaded ${data.length} records.` });
+        toast({ title: "Export ready", description: `Downloaded ${data.length} ${data.length === 1 ? "payment" : "payments"}.` });
         setExportModalOpen(false);
       }
-    } catch (err) {
-      toast({ title: "Export Failed", description: "Could not generate CSV report.", variant: "destructive" });
+    } catch {
+      toast({ title: "Export failed", description: "Could not make the CSV file.", variant: "destructive" });
     } finally {
       setIsExporting(false);
     }
   };
 
-  const stats = {
-    total: transactions.reduce((acc, t) => acc + t.amountPaid, 0),
-    paid: transactions
-      .filter((t) => t.status === "PAID")
-      .reduce((acc, t) => acc + t.amountPaid, 0),
-    unpaidCount: transactions.filter((t) => t.status === "UNPAID").length,
+  const paid = transactions.filter((t) => t.status === "PAID");
+  const unpaid = transactions.filter((t) => t.status === "UNPAID");
+  const paidSum = paid.reduce((acc, t) => acc + t.amountPaid, 0);
+  const unpaidSum = unpaid.reduce((acc, t) => acc + t.amountPaid, 0);
+  const filtered = statusFilter !== "ALL" || search !== "";
+  const more = total !== null && total > transactions.length;
+
+  const resetFilters = () => {
+    setQuery("");
+    setSearch("");
+    setStatusFilter("ALL");
   };
 
+  const rowMenu = (t: Transaction) => (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon-sm" aria-label={`Actions for the payment from ${who(t)}`}>
+          <MoreHorizontal />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-52">
+        {t.status === "UNPAID" && (
+          <DropdownMenuItem onSelect={() => handleMarkAsPaid(t)}>
+            <Check /> Mark as paid
+          </DropdownMenuItem>
+        )}
+        {t.status === "UNPAID" && <DropdownMenuSeparator />}
+        <DropdownMenuItem variant="destructive" onSelect={() => initiateDelete(t)}>
+          <Trash2 /> Delete
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+
   return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">
-            Transactions
-          </h1>
-          <p className="text-muted-foreground text-sm mt-1">
-            Track all client payments and invoices
-          </p>
+    <div className="flex flex-col gap-5">
+      <PageHeader
+        title="Payments"
+        description="Every payment you have recorded, paid or waiting"
+        actions={
+          <>
+            <Button variant="outline" size="sm" onClick={() => fetchTransactions(true)} disabled={refreshing}>
+              <RefreshCw className={cn(refreshing && "animate-spin")} /> Refresh
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => setExportModalOpen(true)}>
+              <Download /> Export CSV
+            </Button>
+          </>
+        }
+      />
+
+      <section aria-label="Totals for this list" className="grid grid-cols-2 overflow-hidden rounded-xl border bg-card sm:grid-cols-3">
+        <Stat
+          label="Paid"
+          loading={loading}
+          value={<Num>{formatMoney(paidSum)}</Num>}
+          note={`${paid.length} ${paid.length === 1 ? "payment" : "payments"}`}
+          noteTone={paid.length ? "good" : undefined}
+          className="border-r"
+        />
+        <Stat
+          label="Waiting for payment"
+          loading={loading}
+          value={<Num>{formatMoney(unpaidSum)}</Num>}
+          note={unpaid.length === 0 ? "Nothing unpaid" : `${unpaid.length} unpaid`}
+          noteTone={unpaid.length ? "warn" : undefined}
+          className="sm:border-r"
+        />
+        <Stat
+          label="Payments"
+          loading={loading}
+          value={<Num>{transactions.length}</Num>}
+          note={more ? `Newest ${transactions.length} of ${total}` : filtered ? "Matching your filters" : "All recorded"}
+          className="hidden sm:block"
+        />
+      </section>
+
+      <section aria-label="Payment list" className="min-w-0 overflow-hidden rounded-xl border bg-card">
+        <div className="flex flex-wrap items-center gap-2 border-b p-3">
+          <label className="relative min-w-[200px] flex-1">
+            <span className="sr-only">Search payments</span>
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search customer name or email" className="h-9 pl-9 pr-9" />
+            {query && (
+              <button type="button" onClick={() => setQuery("")} aria-label="Clear search" className="absolute right-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded text-muted-foreground hover:text-foreground">
+                <X className="size-3.5" />
+              </button>
+            )}
+          </label>
+          <Select value={statusFilter} onValueChange={setStatusFilter}>
+            <SelectTrigger size="sm" className="h-9 w-auto min-w-[130px] flex-1 sm:flex-none" aria-label="Status">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="ALL">All statuses</SelectItem>
+              <SelectItem value="PAID">Paid</SelectItem>
+              <SelectItem value="UNPAID">Unpaid</SelectItem>
+              <SelectItem value="REFUNDED">Refunded</SelectItem>
+            </SelectContent>
+          </Select>
+          <Select value={sortBy} onValueChange={setSortBy}>
+            <SelectTrigger size="sm" className="h-9 w-auto min-w-[150px] flex-1 sm:flex-none" aria-label="Sort by">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="newest">Newest first</SelectItem>
+              <SelectItem value="oldest">Oldest first</SelectItem>
+              <SelectItem value="amount_desc">Largest amount</SelectItem>
+              <SelectItem value="amount_asc">Smallest amount</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => fetchTransactions(true)}
-            disabled={refreshing}
-            className="h-9"
+
+        {loading ? (
+          <ListSkeleton />
+        ) : transactions.length === 0 ? (
+          <EmptyState
+            icon={<CreditCard />}
+            title={filtered ? "No payments match" : "No payments yet"}
+            action={filtered ? <Button variant="outline" size="sm" onClick={resetFilters}>Clear filters</Button> : undefined}
           >
-            <RefreshCw className={`mr-2 h-4 w-4 ${refreshing ? "animate-spin" : ""}`} />
-            Refresh
-          </Button>
-          <Button
-            className="bg-orange-600 hover:bg-orange-700 text-white shadow-sm text-xs h-9 px-4"
-            onClick={() => setExportModalOpen(true)}
-          >
-            <Download className="mr-2 h-4 w-4" />
-            Export CSV
-          </Button>
-        </div>
-      </div>
-
-      {/* Stats Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <Card className="bg-white dark:bg-zinc-950 border-border/50 shadow-sm transition-all hover:shadow-md">
-          <CardContent className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="h-9 w-9 rounded-lg bg-orange-500/10 flex items-center justify-center">
-                <Banknote className="h-4 w-4 text-orange-600 dark:text-orange-400" />
-              </div>
-              <div>
-                <p className="text-[10px] uppercase tracking-widest text-slate-400 font-bold">
-                  Total Revenue
-                </p>
-                <p className="text-lg font-bold">LKR {stats.total.toLocaleString()}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="bg-white dark:bg-zinc-950 border-border/50 shadow-sm transition-all hover:shadow-md">
-          <CardContent className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="h-9 w-9 rounded-lg bg-orange-500/10 flex items-center justify-center">
-                <Wallet className="h-4 w-4 text-orange-600 dark:text-orange-400" />
-              </div>
-              <div>
-                <p className="text-[10px] uppercase tracking-widest text-slate-400 font-bold">
-                  Collected
-                </p>
-                <p className="text-lg font-bold text-orange-600 dark:text-orange-400">LKR {stats.paid.toLocaleString()}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className="bg-white dark:bg-zinc-950 border-border/50 shadow-sm transition-all hover:shadow-md">
-          <CardContent className="p-4">
-            <div className="flex items-center gap-3">
-              <div className="h-9 w-9 rounded-lg bg-amber-500/10 flex items-center justify-center">
-                <Receipt className="h-4 w-4 text-amber-600 dark:text-amber-400" />
-              </div>
-              <div>
-                <p className="text-[10px] uppercase tracking-widest text-slate-400 font-bold">
-                  Pending
-                </p>
-                <p className="text-lg font-bold">{stats.unpaidCount}</p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Main Table Card */}
-      <Card className="overflow-hidden py-0 gap-0 border border-border/50 bg-white/50 dark:bg-black/50 backdrop-blur-xl transition-all duration-300 hover:border-foreground/20 hover:shadow-md rounded-2xl">
-        <CardContent className="p-0">
-          {/* Unified Toolbar */}
-          <div className="p-4 sm:px-6 border-b border-border/40 flex flex-col gap-4 bg-muted/5">
-            <div className="grid grid-cols-1 lg:flex lg:flex-row items-end gap-3 w-full">
-              {/* Search */}
-              <div className="flex flex-col gap-1.5 flex-1 min-w-0">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Search</span>
-                <div className="relative">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-                  <Input
-                    placeholder="Search email or ID..."
-                    className="pl-9 h-9 bg-background/50 border-border/40 focus:border-orange-500/50 focus:ring-orange-500/10 transition-all text-sm"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3 w-full lg:w-auto">
-                {/* Status */}
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Status</span>
-                  <Select value={statusFilter} onValueChange={setStatusFilter}>
-                    <SelectTrigger className="h-9 w-full lg:w-[130px] bg-background/50 border-border/40 text-xs">
-                      <SelectValue placeholder="Status" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="ALL">All Payments</SelectItem>
-                      <SelectItem value="PAID">Paid</SelectItem>
-                      <SelectItem value="UNPAID">Unpaid</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {/* Sort */}
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 ml-1">Sort By</span>
-                  <Select value={sortBy} onValueChange={setSortBy}>
-                    <SelectTrigger className="h-9 w-full lg:w-[130px] bg-background/50 border-border/40 text-xs">
-                      <div className="flex items-center gap-2">
-                        <ArrowUpDown className="h-3 w-3" />
-                        <SelectValue placeholder="Sort By" />
+            {filtered ? "Try a different name, or clear the filters." : "Payments you record for customers show up here."}
+          </EmptyState>
+        ) : (
+          <>
+            <table className="hidden w-full table-fixed text-sm md:table">
+              <thead>
+                <tr className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
+                  <th scope="col" className="px-4 py-2 font-medium">Customer</th>
+                  <th scope="col" className="hidden w-[22%] px-2 py-2 font-medium lg:table-cell">For</th>
+                  <th scope="col" className="w-[132px] px-2 py-2 font-medium">Date</th>
+                  <th scope="col" className="w-[120px] px-2 py-2 text-right font-medium">Amount</th>
+                  <th scope="col" className="w-[116px] py-2 pl-5 pr-2 font-medium">Status</th>
+                  <th scope="col" className="w-12 py-2 pr-3"><span className="sr-only">Actions</span></th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {transactions.map((t) => (
+                  <tr key={t.id} className="transition-colors hover:bg-muted/40">
+                    <td className="px-4 py-2.5">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Monogram name={who(t)} />
+                        <span className="min-w-0">
+                          <span className="flex items-center gap-2">
+                            <span className="truncate font-medium">{who(t)}</span>
+                            {t.customer?.status === "ARCHIVED" && <Pill tone="neutral" dot={false} className="h-5 px-1.5 text-[11px]">Archived</Pill>}
+                          </span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            <span className="lg:hidden">{what(t)}{whoEmail(t) && ", "}</span>
+                            {whoEmail(t)}
+                          </span>
+                        </span>
                       </div>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="newest">Newest First</SelectItem>
-                      <SelectItem value="oldest">Oldest First</SelectItem>
-                      <SelectItem value="amount_desc">Amount (High to Low)</SelectItem>
-                      <SelectItem value="amount_asc">Amount (Low to High)</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-              </div>
-            </div>
-          </div>
+                    </td>
+                    <td className="hidden px-2 py-2.5 lg:table-cell">
+                      <span className="block truncate">{what(t)}</span>
+                      {t.notes && <span className="block truncate text-xs text-muted-foreground" title={t.notes}>{t.notes}</span>}
+                    </td>
+                    <td className="px-2 py-2.5">
+                      <span className="block whitespace-nowrap" title={`Recorded ${dayTime(t.createdAt)}`}>{day(t.createdAt)}</span>
+                      {t.status === "PAID" && t.paymentDate && day(t.paymentDate) !== day(t.createdAt) && (
+                        <span className="block whitespace-nowrap text-xs text-muted-foreground" title={`Paid ${dayTime(t.paymentDate)}`}>Paid {day(t.paymentDate, false)}</span>
+                      )}
+                    </td>
+                    <td className="px-2 py-2.5 text-right">
+                      <Num className={cn("whitespace-nowrap font-medium", t.status === "REFUNDED" && "text-muted-foreground line-through")}>{formatMoney(t.amountPaid, t.currency)}</Num>
+                    </td>
+                    <td className="py-2.5 pl-5 pr-2">
+                      <StatusPill status={t.status} />
+                    </td>
+                    <td className="py-2.5 pr-3 text-right">{rowMenu(t)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
 
-          {/* Conditional Content */}
-          {loading ? (
-            <div className="flex flex-col items-center justify-center py-24 gap-4">
-              <Loader2 className="h-8 w-8 animate-spin text-orange-500" />
-              <p className="text-sm text-muted-foreground animate-pulse">Syncing ledger...</p>
-            </div>
-          ) : transactions.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-24 text-center px-4">
-              <CreditCard className="h-12 w-12 text-muted-foreground opacity-20 mb-4" />
-              <p className="text-lg font-medium text-zinc-400">No transactions found</p>
-              <p className="text-sm text-muted-foreground mt-1 max-w-xs mx-auto">
-                {search || statusFilter !== "ALL"
-                  ? "No payment records match your search or filter criteria."
-                  : "All client payments and invoices will appear here."}
-              </p>
-              {(search || statusFilter !== "ALL") && (
-                <Button variant="link" size="sm" className="mt-2 text-orange-600" onClick={() => { setSearch(""); setStatusFilter("ALL"); }}>
-                  Reset all filters
-                </Button>
-              )}
-            </div>
-          ) : (
-            <div className="overflow-x-auto px-4 py-4 sm:px-6">
-              <Table>
-                <TableHeader>
-                  <TableRow className="hover:bg-transparent border-0">
-                    <TableHead className="w-[80%] sm:w-auto">Transaction</TableHead>
-                    <TableHead className="hidden md:table-cell">Client Email</TableHead>
-                    <TableHead className="hidden lg:table-cell text-center">Timeline</TableHead>
-                    <TableHead className="hidden sm:table-cell text-center">Amount</TableHead>
-                    <TableHead className="hidden sm:table-cell text-center">Status</TableHead>
-                    <TableHead className="text-right">Actions</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  <AnimatePresence initial={false}>
-                    {transactions.map((t) => (
-                      <TableRow key={t.id} className="group hover:bg-muted/20 transition-colors border-border/40">
-                        <TableCell className="py-4">
-                          <div className="flex flex-col gap-3">
-                            {/* Primary Info */}
-                            <div className="flex flex-col">
-                              <span className="font-mono text-[9px] text-muted-foreground uppercase leading-tight tracking-tighter">
-                                #{t.id.slice(-8)}
-                              </span>
-                              <span className="font-bold text-sm text-slate-900 dark:text-zinc-100">
-                                {t.notes || (t.isNewClient ? "New Activation" : "Service Renewal")}
-                              </span>
-                            </div>
+            <ul className="divide-y md:hidden">
+              {transactions.map((t) => (
+                <li key={t.id} className="flex items-center gap-3 py-3 pl-4 pr-2">
+                  <Monogram name={who(t)} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="truncate font-medium">{who(t)}</span>
+                      <Num className={cn("shrink-0 whitespace-nowrap text-sm font-medium", t.status === "REFUNDED" && "text-muted-foreground line-through")}>{formatMoney(t.amountPaid, t.currency)}</Num>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between gap-2">
+                      <Parts className="min-w-0 truncate text-xs text-muted-foreground" parts={[what(t), day(t.createdAt, false)]} />
+                      <StatusPill status={t.status} className="h-5 shrink-0 px-1.5 text-[11px]" />
+                    </div>
+                    {t.notes && <p className="mt-1 truncate text-xs text-muted-foreground">{t.notes}</p>}
+                  </div>
+                  {rowMenu(t)}
+                </li>
+              ))}
+            </ul>
+            <p className="border-t px-4 py-2.5 text-xs text-muted-foreground">
+              {more ? `Showing the first ${transactions.length} of ${total}. Narrow the search or export a CSV to see the rest.` : `Showing ${transactions.length} ${transactions.length === 1 ? "payment" : "payments"}`}
+            </p>
+          </>
+        )}
+      </section>
 
-                            {/* mobile secondary info stack */}
-                            <div className="flex flex-col gap-2 sm:hidden border-l-2 border-orange-500/10 pl-3 ml-1 mt-1">
-                              <div className="flex items-center gap-2">
-                                <User className="h-3 w-3 text-orange-500/60" />
-                                <span className="text-[11px] font-bold truncate max-w-[180px] text-slate-900 dark:text-zinc-100 flex items-center gap-1.5">
-                                  {t.customer?.name || t.customerName || "Unnamed Client"}
-                                  {t.customer?.status === "ARCHIVED" && (
-                                    <Badge variant="outline" className="text-[8px] h-3.5 px-1 border-border/40 uppercase opacity-60">Archived</Badge>
-                                  )}
-                                </span>
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <Mail className="h-3 w-3 text-muted-foreground/60" />
-                                <span className="text-[10px] font-medium truncate max-w-[180px] text-muted-foreground">
-                                  {t.customer?.email || t.customerEmail || "No Email"}
-                                </span>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-3 sm:hidden">
-                              <div className="flex items-center gap-1.5">
-                                <CalendarIcon className="h-3 w-3 text-muted-foreground/60" />
-                                <span className="text-[11px] font-semibold text-foreground/80">
-                                  {format(new Date(t.createdAt), "MMM d")}
-                                  <span className="text-[9px] text-muted-foreground font-medium ml-1">
-                                    {format(new Date(t.createdAt), "hh:mm a")}
-                                  </span>
-                                </span>
-                              </div>
-                              <div className="flex flex-col items-center gap-1">
-                                <Badge
-                                  className={`text-[9px] px-1.5 py-0 font-bold ${t.status === "PAID" ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
-                                    : "bg-amber-500/10 text-amber-600 border-amber-500/20"
-                                    }`}
-                                  variant="outline"
-                                >
-                                  {t.status}
-                                </Badge>
-                                {t.status === "PAID" && t.paymentDate && (
-                                  <span className="text-[8px] text-emerald-600/80 font-bold uppercase tracking-tight">
-                                    {format(new Date(t.paymentDate), "MMM d")}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-
-                            <div className="flex items-center gap-2 pt-1 border-t border-dashed border-border/40 sm:hidden">
-                              <Banknote className="h-3.5 w-3.5 text-orange-600/70" />
-                              <span className="text-sm font-black text-slate-900 dark:text-zinc-100">
-                                LKR {t.amountPaid.toLocaleString()}
-                              </span>
-                            </div>
-                          </div>
-                        </TableCell>
-
-                        {/* Desktop-only Columns */}
-                        <TableCell className="hidden md:table-cell">
-                          <div className="flex items-center gap-2.5">
-                            <div className="h-8 w-8 rounded-full bg-orange-500/10 flex items-center justify-center text-[10px] font-bold text-orange-600 border border-orange-500/10 shrink-0">
-                              {(t.customer?.name?.[0] || t.customerName?.[0] || t.customer?.email?.[0] || t.customerEmail?.[0] || "U").toUpperCase()}
-                            </div>
-                            <div className="flex flex-col">
-                              <span className="font-bold text-sm truncate max-w-[150px] text-slate-900 dark:text-zinc-100 flex items-center gap-2">
-                                {t.customer?.name || t.customerName || "Unnamed Client"}
-                                {t.customer?.status === "ARCHIVED" && (
-                                  <Badge variant="outline" className="text-[8px] h-3.5 px-1 border-border/40 uppercase opacity-60">Archived</Badge>
-                                )}
-                              </span>
-                              <span className="text-[10px] text-muted-foreground font-medium truncate max-w-[150px]">
-                                {t.customer?.email || t.customerEmail || "No Email"}
-                              </span>
-                            </div>
-                          </div>
-                        </TableCell>
-
-                        <TableCell className="hidden lg:table-cell text-center">
-                          <div className="flex flex-col items-center leading-tight gap-1">
-                            <TooltipProvider>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <span className="font-semibold text-slate-900 dark:text-zinc-100 cursor-help w-fit">
-                                    {format(new Date(t.createdAt), "MMM d, yyyy")}
-                                  </span>
-                                </TooltipTrigger>
-                                <TooltipContent>
-                                  <p className="text-[10px] font-medium">Invoiced: {format(new Date(t.createdAt), "PPP p")}</p>
-                                </TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
-
-                            {t.status === "PAID" && t.paymentDate && (
-                              <TooltipProvider>
-                                <Tooltip>
-                                  <TooltipTrigger asChild>
-                                    <Badge variant="outline" className="text-[8px] h-3.5 px-1.5 border-emerald-500/20 bg-emerald-500/5 text-emerald-600 font-bold uppercase cursor-help">
-                                      Paid {format(new Date(t.paymentDate), "MMM d")}
-                                    </Badge>
-                                  </TooltipTrigger>
-                                  <TooltipContent>
-                                    <p className="text-[10px] font-medium">Settled: {format(new Date(t.paymentDate), "PPP p")}</p>
-                                  </TooltipContent>
-                                </Tooltip>
-                              </TooltipProvider>
-                            )}
-                          </div>
-                        </TableCell>
-
-                        <TableCell className="hidden sm:table-cell text-center font-bold text-slate-900 dark:text-zinc-100">
-                          LKR {t.amountPaid.toLocaleString()}
-                        </TableCell>
-
-                        <TableCell className="hidden sm:table-cell text-center">
-                          <Badge
-                            className={`text-[10px] gap-1 font-bold ${t.status === "PAID" ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
-                              : "bg-amber-500/10 text-amber-600 border-amber-500/20"
-                              }`}
-                            variant="outline"
-                          >
-                            {t.status === "PAID" ? (
-                              <CheckCircle2 className="h-3 w-3" />
-                            ) : (
-                              <Clock className="h-3 w-3" />
-                            )}
-                            {t.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 opacity-60 group-hover:opacity-100 transition-opacity"
-                              >
-                                <MoreVertical className="h-4 w-4" />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-48">
-                              {t.status === "UNPAID" && (
-                                <DropdownMenuItem
-                                  onClick={() => handleMarkAsPaid(t)}
-                                  className="cursor-pointer"
-                                >
-                                  <Check className="mr-2 h-4 w-4 text-orange-500" />
-                                  Mark as Paid
-                                </DropdownMenuItem>
-                              )}
-                              <DropdownMenuItem className="cursor-pointer">
-                                <Download className="mr-2 h-4 w-4" />
-                                Download Receipt
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                className="text-destructive focus:text-destructive cursor-pointer"
-                                onClick={() => initiateDelete(t)}
-                              >
-                                <Trash2 className="mr-2 h-4 w-4" />
-                                Delete Record
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </AnimatePresence>
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Delete Confirmation Alert */}
       <AlertDialog open={deleteConfirmOpen} onOpenChange={setDeleteConfirmOpen}>
-        <AlertDialogContent className="sm:max-w-[400px]">
-          <AlertDialogHeader className="flex flex-col items-center">
-            <AlertDialogTitle className="flex items-center gap-2 text-destructive">
-              <Trash2 className="h-5 w-5" />
-              Delete Record?
-            </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="pt-2 text-center space-y-2">
-                <p>
-                  Are you sure you want to delete transaction <strong>#{pendingDelete?.id.slice(-8)}</strong>?
-                </p>
-                <div className="bg-muted/50 p-3 rounded-lg text-[13px] border border-dashed text-left w-full">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Client:</span>
-                    <span className="font-semibold truncate ml-2 text-foreground">
-                      {pendingDelete?.customer?.name || pendingDelete?.customerName || pendingDelete?.customer?.email || pendingDelete?.customerEmail}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Date:</span>
-                    <span className="font-semibold text-foreground">
-                      {pendingDelete?.createdAt ? format(new Date(pendingDelete.createdAt), "MMM d, yyyy HH:mm") : "N/A"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between pt-1.5 border-t border-dashed border-border/40 mt-1.5">
-                    <span className="text-muted-foreground">Amount:</span>
-                    <span className="font-black text-orange-600 text-[14px]">
-                      {pendingDelete?.currency || "LKR"} {pendingDelete?.amountPaid.toLocaleString()}
-                    </span>
-                  </div>
-                </div>
-                <p className="text-xs text-destructive/80 font-medium pt-1">
-                  This action cannot be undone.
-                </p>
-              </div>
+        <AlertDialogContent className="sm:max-w-[420px]">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this payment?</AlertDialogTitle>
+            <AlertDialogDescription>
+              It is removed from the history and the totals. This cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
+          {pendingDelete && (
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 rounded-lg border bg-muted/30 px-3.5 py-3 text-[13px]">
+              <dt className="text-muted-foreground">Customer</dt>
+              <dd className="truncate text-right font-medium">{who(pendingDelete)}</dd>
+              <dt className="text-muted-foreground">Recorded</dt>
+              <dd className="text-right">{dayTime(pendingDelete.createdAt)}</dd>
+              <dt className="text-muted-foreground">Status</dt>
+              <dd className="text-right">{statusLabel[pendingDelete.status] ?? pendingDelete.status}</dd>
+              <dt className="text-muted-foreground">Amount</dt>
+              <dd className="text-right font-medium"><Num>{formatMoney(pendingDelete.amountPaid, pendingDelete.currency)}</Num></dd>
+            </dl>
+          )}
+          <AlertDialogFooter>
             <AlertDialogCancel disabled={isDeleting}>Cancel</AlertDialogCancel>
             <AlertDialogAction
-              className="bg-destructive text-white hover:bg-destructive/90 min-w-[140px] transition-all"
+              className="min-w-[140px] bg-bad text-white hover:bg-bad/90"
               disabled={deleteCountdown > 0 || isDeleting}
               onClick={(e) => {
                 e.preventDefault();
@@ -694,168 +537,158 @@ export default function TransactionsPage() {
               }}
             >
               {isDeleting ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                <Loader2 className="animate-spin" />
               ) : deleteCountdown > 0 ? (
-                `Confirm (${deleteCountdown}s)`
+                <Num>Delete ({deleteCountdown}s)</Num>
               ) : (
-                "Confirm Deletion"
+                "Delete payment"
               )}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
 
-      {/* Export Modal */}
       <Dialog open={exportModalOpen} onOpenChange={setExportModalOpen}>
-        <DialogContent className="sm:max-w-[425px] overflow-hidden rounded-2xl border border-border/50 bg-white/95 dark:bg-zinc-950/95 backdrop-blur-xl shadow-2xl">
-          <DialogHeader className="space-y-3 pb-4">
-            <div className="mx-auto bg-orange-500/10 p-3 rounded-2xl w-fit">
-              <Download className="h-6 w-6 text-orange-600" />
-            </div>
-            <div className="space-y-1 text-center">
-              <DialogTitle className="text-xl font-bold tracking-tight">Export Transactions</DialogTitle>
-              <DialogDescription>
-                Download a CSV report of your payment history.
-              </DialogDescription>
-            </div>
+        <DialogContent className="sm:max-w-[440px]">
+          <DialogHeader>
+            <DialogTitle>Export payments</DialogTitle>
+            <DialogDescription>
+              Download a CSV file you can open in Excel or Google Sheets.
+            </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-6 py-4">
-            {/* Quick Ranges */}
-            <div className="space-y-2">
-              <Label className="text-[10px] uppercase tracking-widest text-muted-foreground font-bold ml-1">
-                Quick Ranges
-              </Label>
-              <div className="grid grid-cols-3 gap-2">
-                <Button
-                  variant={selectedQuickRange === "THIS_MONTH" ? "default" : "outline"}
-                  size="sm"
-                  className={`text-[10px] h-8 rounded-md transition-all duration-300 ${selectedQuickRange === "THIS_MONTH" ? "bg-orange-600 hover:bg-orange-700 shadow-sm text-white" : "bg-muted/40 border-border/40"
-                    }`}
-                  onClick={() => {
-                    setExportRange({ from: startOfMonth(new Date()), to: new Date() });
-                    setSelectedQuickRange("THIS_MONTH");
-                  }}
-                >
-                  This Month
-                </Button>
-                <Button
-                  variant={selectedQuickRange === "LAST_30" ? "default" : "outline"}
-                  size="sm"
-                  className={`text-[10px] h-8 rounded-md transition-all duration-300 ${selectedQuickRange === "LAST_30" ? "bg-orange-600 hover:bg-orange-700 shadow-sm text-white" : "bg-muted/40 border-border/40"
-                    }`}
-                  onClick={() => {
-                    setExportRange({ from: subDays(new Date(), 30), to: new Date() });
-                    setSelectedQuickRange("LAST_30");
-                  }}
-                >
-                  Last 30 Days
-                </Button>
-                <Button
-                  variant={selectedQuickRange === "ALL_TIME" ? "default" : "outline"}
-                  size="sm"
-                  className={`text-[10px] h-8 rounded-md transition-all duration-300 ${selectedQuickRange === "ALL_TIME" ? "bg-orange-600 hover:bg-orange-700 shadow-sm text-white" : "bg-muted/40 border-border/40"
-                    }`}
-                  onClick={() => {
-                    setExportRange({ from: undefined, to: undefined });
-                    setSelectedQuickRange("ALL_TIME");
-                  }}
-                >
-                  All Time
-                </Button>
+          <div className="flex flex-col gap-5 py-1">
+            <fieldset className="flex flex-col gap-2">
+              <legend className="mb-2 text-sm font-medium">Dates</legend>
+              <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1" role="radiogroup" aria-label="Quick date range">
+                {quickRanges.map((r) => {
+                  const on = selectedQuickRange === r.id;
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={on}
+                      onClick={() => {
+                        if (r.id === "THIS_MONTH") setExportRange({ from: startOfMonth(new Date()), to: new Date() });
+                        if (r.id === "LAST_30") setExportRange({ from: subDays(new Date(), 30), to: new Date() });
+                        if (r.id === "ALL_TIME") setExportRange({ from: undefined, to: undefined });
+                        setSelectedQuickRange(r.id);
+                      }}
+                      className={cn(
+                        "h-8 rounded-md px-2 text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-ring",
+                        on ? "bg-card font-medium text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      {r.label}
+                    </button>
+                  );
+                })}
               </div>
-            </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs text-muted-foreground">From</span>
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button variant="outline" className="h-9 justify-start px-3 font-normal" aria-label="Start date">
+                        <CalendarIcon className="text-muted-foreground" />
+                        {exportRange.from ? day(exportRange.from.toISOString()) : <span className="text-muted-foreground">Earliest</span>}
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-auto p-0" align="start">
+                      <Calendar
+                        mode="single"
+                        selected={exportRange.from}
+                        onSelect={(date) => {
+                          setExportRange(prev => ({ ...prev, from: date }));
+                          setSelectedQuickRange("CUSTOM");
+                        }}
+                        autoFocus
+                      />
+                    </PopoverContent>
+                  </Popover>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs text-muted-foreground">To</span>
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button variant="outline" className="h-9 justify-start px-3 font-normal" aria-label="End date">
+                        <CalendarIcon className="text-muted-foreground" />
+                        {exportRange.to ? day(exportRange.to.toISOString()) : <span className="text-muted-foreground">Latest</span>}
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-auto p-0" align="end">
+                      <Calendar
+                        mode="single"
+                        selected={exportRange.to}
+                        onSelect={(date) => {
+                          setExportRange(prev => ({ ...prev, to: date }));
+                          setSelectedQuickRange("CUSTOM");
+                        }}
+                        autoFocus
+                      />
+                    </PopoverContent>
+                  </Popover>
+                </div>
+              </div>
+              <p className="text-xs text-muted-foreground">Uses the day each payment was recorded. Both days are included.</p>
+            </fieldset>
 
-            {/* Status Filter */}
-            <div className="space-y-2">
-              <Label className="text-[10px] uppercase tracking-widest text-muted-foreground font-bold ml-1">
-                Payment Status
-              </Label>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="export-status">Status</Label>
               <Select value={exportStatus} onValueChange={setExportStatus}>
-                <SelectTrigger className="h-9 rounded-md bg-muted/40 border-border/40 text-xs shadow-none">
-                  <SelectValue placeholder="All Payments" />
+                <SelectTrigger id="export-status" className="h-9 w-full">
+                  <SelectValue />
                 </SelectTrigger>
-                <SelectContent className="rounded-xl">
-                  <SelectItem value="ALL">All Payments</SelectItem>
-                  <SelectItem value="PAID">Only Paid</SelectItem>
-                  <SelectItem value="UNPAID">Only Unpaid</SelectItem>
+                <SelectContent>
+                  <SelectItem value="ALL">All statuses</SelectItem>
+                  <SelectItem value="PAID">Only paid</SelectItem>
+                  <SelectItem value="UNPAID">Only unpaid</SelectItem>
+                  <SelectItem value="REFUNDED">Only refunded</SelectItem>
                 </SelectContent>
               </Select>
             </div>
-
-            {/* Custom Range */}
-            <div className="space-y-2">
-              <Label className="text-[10px] uppercase tracking-widest text-muted-foreground font-bold ml-1">
-                Custom Date Range
-              </Label>
-              <div className="grid grid-cols-2 gap-2">
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Button variant="outline" className="h-9 rounded-md text-xs justify-start px-3 bg-muted/40 border-border/40 shadow-none font-normal">
-                      <CalendarIcon className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
-                      {exportRange.from ? format(exportRange.from, "MMM d, yyyy") : "Start Date"}
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-auto p-0 rounded-xl" align="start">
-                    <Calendar
-                      mode="single"
-                      selected={exportRange.from}
-                      onSelect={(date) => {
-                        setExportRange(prev => ({ ...prev, from: date }));
-                        setSelectedQuickRange("CUSTOM");
-                      }}
-                      initialFocus
-                    />
-                  </PopoverContent>
-                </Popover>
-
-                <Popover>
-                  <PopoverTrigger asChild>
-                    <Button variant="outline" className="h-9 rounded-md text-xs justify-start px-3 bg-muted/40 border-border/40 shadow-none font-normal">
-                      <CalendarIcon className="mr-2 h-3.5 w-3.5 text-muted-foreground" />
-                      {exportRange.to ? format(exportRange.to, "MMM d, yyyy") : "End Date"}
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent className="w-auto p-0 rounded-xl" align="end">
-                    <Calendar
-                      mode="single"
-                      selected={exportRange.to}
-                      onSelect={(date) => {
-                        setExportRange(prev => ({ ...prev, to: date }));
-                        setSelectedQuickRange("CUSTOM");
-                      }}
-                      initialFocus
-                    />
-                  </PopoverContent>
-                </Popover>
-              </div>
-            </div>
           </div>
 
-          <DialogFooter className="grid grid-cols-2 gap-2 pt-4 border-t border-border/40 bg-muted/5 sm:flex sm:flex-row sm:justify-end">
-            <Button
-              variant="ghost"
-              className="rounded-md text-xs font-semibold"
-              onClick={() => setExportModalOpen(false)}
-              disabled={isExporting}
-            >
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setExportModalOpen(false)} disabled={isExporting}>
               Cancel
             </Button>
-            <Button
-              className="bg-orange-600 hover:bg-orange-700 text-white rounded-md shadow-sm text-xs font-bold"
-              onClick={handleExportCSV}
-              disabled={isExporting}
-            >
-              {isExporting ? (
-                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-              ) : (
-                <Download className="mr-2 h-4 w-4" />
-              )}
-              {isExporting ? "Generating..." : "Generate CSV"}
+            <Button onClick={handleExportCSV} disabled={isExporting}>
+              {isExporting ? <Loader2 className="animate-spin" /> : <Download />}
+              {isExporting ? "Making the file…" : "Download CSV"}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+function Stat({ label, value, note, noteTone, loading, className }: { label: string; value: React.ReactNode; note: string; noteTone?: "good" | "warn"; loading?: boolean; className?: string }) {
+  return (
+    <div className={cn("min-w-0 px-4 py-4 sm:px-5", className)}>
+      <p className="text-[13px] text-muted-foreground">{label}</p>
+      {loading ? <Skeleton className="mt-2 h-7 w-24" /> : <p className="mt-1.5 truncate text-[22px] font-medium leading-tight">{value}</p>}
+      <p className={cn("mt-1 truncate text-xs", noteTone === "good" ? "text-good" : noteTone === "warn" ? "text-warn" : "text-muted-foreground")}>{loading ? " " : note}</p>
+    </div>
+  );
+}
+
+function ListSkeleton() {
+  return (
+    <div className="divide-y">
+      {Array.from({ length: 8 }, (_, i) => (
+        <div key={i} className="flex items-center gap-3 px-4 py-3">
+          <Skeleton className="size-8 rounded-full" />
+          <div className="flex-1 space-y-1.5">
+            <Skeleton className="h-3.5 w-40" />
+            <Skeleton className="h-3 w-24" />
+          </div>
+          <Skeleton className="hidden h-3 w-24 md:block" />
+          <Skeleton className="h-5 w-16" />
+        </div>
+      ))}
     </div>
   );
 }

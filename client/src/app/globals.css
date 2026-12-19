@@ -4,80 +4,94 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --background: 0 0% 100%;
-  --foreground: 240 10% 4%;
+  /* Admin, light ("D"): cool off-white page, white surfaces, ink primary. */
+  --background: 180 9% 96%;
+  --foreground: 195 37% 10%;
   --card: 0 0% 100%;
-  --card-foreground: 240 10% 4%;
+  --card-foreground: 195 37% 10%;
   --popover: 0 0% 100%;
-  --popover-foreground: 240 10% 4%;
-  --primary: 252 56% 57%;
+  --popover-foreground: 195 37% 10%;
+  --primary: 193 82% 13%;
   --primary-foreground: 0 0% 100%;
-  --secondary: 240 5% 96%;
-  --secondary-foreground: 240 6% 10%;
-  --muted: 240 5% 96%;
-  --muted-foreground: 240 4% 46%;
-  --accent: 252 56% 96%;
-  --accent-foreground: 252 56% 47%;
-  --destructive: 0 84% 60%;
+  --secondary: 192 14% 94%;
+  --secondary-foreground: 195 37% 10%;
+  --muted: 192 14% 94%;
+  --muted-foreground: 194 10% 38%;
+  --accent: 186 33% 92%;
+  --accent-foreground: 193 82% 13%;
+  --destructive: 9 74% 44%;
   --destructive-foreground: 0 0% 100%;
-  --border: 240 6% 90%;
-  --input: 240 6% 90%;
-  --ring: 252 56% 57%;
-  --radius: 0.75rem;
-  --sidebar: 0 0% 99%;
-  --sidebar-foreground: 240 10% 4%;
-  --sidebar-primary: 252 56% 57%;
+  --border: 195 14% 89%;
+  --input: 196 13% 84%;
+  --ring: 189 85% 28%;
+  --radius: 0.625rem;
+  --sidebar: 180 9% 96%;
+  --sidebar-foreground: 195 37% 10%;
+  --sidebar-primary: 193 82% 13%;
   --sidebar-primary-foreground: 0 0% 100%;
-  --sidebar-accent: 252 56% 57% / 0.08;
-  --sidebar-accent-foreground: 252 56% 47%;
-  --sidebar-border: 240 6% 90%;
-  --sidebar-ring: 240 5% 65%;
-  --chart-1: 252 56% 57%;
-  --chart-2: 200 60% 50%;
-  --chart-3: 160 50% 45%;
-  --chart-4: 280 50% 55%;
-  --chart-5: 30 80% 55%;
+  --sidebar-accent: 186 33% 90%;
+  --sidebar-accent-foreground: 193 82% 13%;
+  --sidebar-border: 195 14% 89%;
+  --sidebar-ring: 189 85% 28%;
+  --brand: 189 85% 28%;
+  --brand-soft: 186 40% 92%;
+  --good: 149 66% 26%;
+  --warn: 34 100% 26%;
+  --bad: 9 74% 39%;
+  --chart-1: 189 85% 28%;
+  --chart-2: 186 45% 72%;
+  --chart-3: 149 50% 40%;
+  --chart-4: 34 90% 45%;
+  --chart-5: 9 70% 50%;
 }
 
 .dark {
-  --background: 240 10% 4%;
-  --foreground: 0 0% 95%;
-  --card: 240 10% 7%;
-  --card-foreground: 0 0% 95%;
-  --popover: 240 10% 7%;
-  --popover-foreground: 0 0% 95%;
-  --primary: 252 56% 67%;
-  --primary-foreground: 240 10% 4%;
-  --secondary: 240 5% 13%;
-  --secondary-foreground: 0 0% 95%;
-  --muted: 240 5% 13%;
-  --muted-foreground: 240 4% 65%;
-  --accent: 252 40% 13%;
-  --accent-foreground: 252 56% 75%;
-  --destructive: 0 62% 50%;
+  /* Admin, dark ("E"): near-black page, graphite surfaces, sea primary. */
+  --background: 195 15% 5%;
+  --foreground: 192 14% 92%;
+  --card: 200 14% 8%;
+  --card-foreground: 192 14% 92%;
+  --popover: 200 14% 9%;
+  --popover-foreground: 192 14% 92%;
+  --primary: 184 55% 55%;
+  --primary-foreground: 190 75% 7%;
+  --secondary: 201 15% 12%;
+  --secondary-foreground: 192 14% 92%;
+  --muted: 201 15% 12%;
+  --muted-foreground: 194 8% 63%;
+  --accent: 190 45% 15%;
+  --accent-foreground: 185 70% 85%;
+  --destructive: 8 75% 58%;
   --destructive-foreground: 0 0% 100%;
-  --border: 240 5% 17%;
-  --input: 240 5% 17%;
-  --ring: 252 56% 67%;
-  --sidebar: 240 10% 5%;
-  --sidebar-foreground: 0 0% 95%;
-  --sidebar-primary: 252 56% 67%;
-  --sidebar-primary-foreground: 240 10% 4%;
-  --sidebar-accent: 252 56% 67% / 0.1;
-  --sidebar-accent-foreground: 252 56% 75%;
-  --sidebar-border: 240 5% 17%;
-  --sidebar-ring: 240 5% 40%;
-  --chart-1: 252 56% 67%;
-  --chart-2: 200 55% 55%;
-  --chart-3: 160 45% 50%;
-  --chart-4: 280 45% 60%;
-  --chart-5: 30 75% 60%;
+  --border: 198 13% 15%;
+  --input: 198 13% 21%;
+  --ring: 184 55% 55%;
+  --sidebar: 195 15% 5%;
+  --sidebar-foreground: 192 14% 92%;
+  --sidebar-primary: 184 55% 55%;
+  --sidebar-primary-foreground: 190 75% 7%;
+  --sidebar-accent: 198 13% 13%;
+  --sidebar-accent-foreground: 192 14% 96%;
+  --sidebar-border: 198 13% 15%;
+  --sidebar-ring: 184 55% 55%;
+  --brand: 184 55% 55%;
+  --brand-soft: 190 45% 14%;
+  --good: 145 58% 60%;
+  --warn: 37 89% 64%;
+  --bad: 7 100% 71%;
+  --chart-1: 184 55% 55%;
+  --chart-2: 186 46% 30%;
+  --chart-3: 145 50% 55%;
+  --chart-4: 37 80% 60%;
+  --chart-5: 7 90% 65%;
 }
 
 @theme inline {
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-display: var(--font-inter), ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-site: var(--font-familjen), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-admin: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
 
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));
@@ -98,6 +112,11 @@
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
+  --color-brand: hsl(var(--brand));
+  --color-brand-soft: hsl(var(--brand-soft));
+  --color-good: hsl(var(--good));
+  --color-warn: hsl(var(--warn));
+  --color-bad: hsl(var(--bad));
   --color-chart-1: hsl(var(--chart-1));
   --color-chart-2: hsl(var(--chart-2));
   --color-chart-3: hsl(var(--chart-3));
@@ -115,6 +134,53 @@
   --color-sidebar-accent-foreground: hsl(var(--sidebar-accent-foreground));
   --color-sidebar-border: hsl(var(--sidebar-border));
   --color-sidebar-ring: hsl(var(--sidebar-ring));
+
+  /* Public site ("under the sea"): fixed light palette, not themed. */
+  --color-ink: #06303c;
+  --color-ink-deep: #042029;
+  --color-sky: #bfe9ea;
+  --color-foam: #e3f6f6;
+  --color-sea: #3bb5bf;
+  --color-sea-deep: #0a5566;
+  --color-sand: #f3cf92;
+  --color-coral: #ff5a3c;
+  --color-coral-ink: #210600;
+  --color-rule: #d3e6e8;
+}
+
+/* Shared page width: header, content and footer line up on it. */
+@utility site-container {
+  margin-inline: auto;
+  width: 100%;
+  max-width: 78rem;
+  padding-inline: 1.5rem;
+}
+
+/* Slow movement in the sea pictures; off for people who ask for less motion. */
+@keyframes sea-bob {
+  0%, 100% { transform: translateY(0) rotate(-1deg); }
+  50% { transform: translateY(6px) rotate(1.5deg); }
+}
+@keyframes sea-swim {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(46px); }
+}
+@keyframes sea-pulse {
+  to { stroke-dashoffset: -320; }
+}
+@utility sea-bob {
+  animation: sea-bob 5s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+}
+@utility sea-swim {
+  animation: sea-swim 14s ease-in-out infinite;
+}
+@utility sea-pulse {
+  animation: sea-pulse 5s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sea-bob, .sea-swim, .sea-pulse { animation: none; }
 }
 
 @layer base {
@@ -127,6 +193,13 @@
   body {
     @apply bg-background text-foreground antialiased;
   }
+}
+
+/* The admin's dialogs and menus render outside its root, so the font goes on the body.
+   Unlayered on purpose: it has to beat the font-sans utility on <body>. */
+body:has(.admin-root) {
+  font-family: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: "ss01", "cv11";
 }
 
 @layer utilities {

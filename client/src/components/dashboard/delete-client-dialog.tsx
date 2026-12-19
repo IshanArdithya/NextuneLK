@@ -1,8 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
-import axios from "axios";
-import api from "@/lib/api";
+import api, { apiError } from "@/lib/api";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -15,13 +14,17 @@ import {
 } from "@/components/ui/alert-dialog";
 import { useToast } from "@/components/ui/use-toast";
 import { Loader2, Trash2 } from "lucide-react";
+import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { tidyBytes as tidy } from "@/lib/admin/clients";
+import type { ClientData } from "@/lib/admin/types";
 
 interface DeleteClientDialogProps {
   open: boolean;
   onClose: () => void;
   onSuccess: () => void;
   inboundId: number | null;
-  client: any | null;
+  client: (ClientData & { inbounds?: { remark: string }[] }) | null;
 }
 
 export default function DeleteClientDialog({
@@ -35,9 +38,15 @@ export default function DeleteClientDialog({
   const [countdown, setCountdown] = useState(5);
   const { toast } = useToast();
 
+  // Restart the 5 second wait each time the dialog opens.
+  const [wasOpen, setWasOpen] = useState(false);
+  if (open !== wasOpen) {
+    setWasOpen(open);
+    if (open) setCountdown(5);
+  }
+
   React.useEffect(() => {
     if (open) {
-      setCountdown(5);
       const timer = setInterval(() => {
         setCountdown((prev) => {
           if (prev <= 1) {
@@ -56,25 +65,18 @@ export default function DeleteClientDialog({
 
     setLoading(true);
     try {
-      await api.post("/admin/client/delete", {
-        inboundId: inboundId.toString(),
-        clientId: client.id,
-        email: client.email,
-      });
+      await api.post("/admin/client/delete", { email: client.email });
 
       toast({
-        title: "Client Deleted",
-        description: `${client.email} has been removed.`,
+        title: "Client deleted",
+        description: `${client.email} is no longer on the panel.`,
       });
       onSuccess();
       onClose();
     } catch (err) {
-      const msg = axios.isAxiosError(err)
-        ? err.response?.data?.msg || err.message
-        : "Failed to delete client";
       toast({
-        title: "Error",
-        description: msg,
+        title: "Could not delete",
+        description: apiError(err, "Failed to delete client"),
         variant: "destructive",
       });
     } finally {
@@ -82,61 +84,58 @@ export default function DeleteClientDialog({
     }
   };
 
+  const inboundNames = client?.inbounds?.map((i) => i.remark) ?? [];
+  const customer = client?.customerName || client?.customerEmail || undefined;
+
   return (
     <AlertDialog open={open} onOpenChange={onClose}>
-      <AlertDialogContent className="sm:max-w-[400px]">
-        <AlertDialogHeader className="flex flex-col items-center">
-          <AlertDialogTitle className="flex items-center gap-2 text-destructive">
-            <Trash2 className="h-5 w-5" />
-            Delete Client?
-          </AlertDialogTitle>
-          <AlertDialogDescription asChild>
-            <div className="pt-2 text-center space-y-2">
-              <p>
-                Are you sure you want to delete client <strong>{client?.email}</strong>?
-              </p>
-              <div className="bg-muted/50 p-3 rounded-lg text-[13px] border border-dashed text-left w-full">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Email:</span>
-                  <span className="font-semibold truncate ml-2 text-foreground">{client?.email}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">Inbound ID:</span>
-                  <span className="font-semibold text-foreground">#{inboundId}</span>
-                </div>
-                <div className="flex justify-between pt-1.5 border-t border-dashed border-border/40 mt-1.5">
-                  <span className="text-muted-foreground">Usage:</span>
-                  <span className="font-bold text-orange-600">
-                    {client?.traffic?.totalUsedFormatted || "0 B"}
-                  </span>
-                </div>
-              </div>
-              <p className="text-xs text-destructive/80 font-medium pt-1">
-                This will permanently remove the VPN access. This action cannot be undone.
-              </p>
-            </div>
+      <AlertDialogContent className="gap-5 rounded-xl border-border bg-card sm:max-w-[440px]">
+        <AlertDialogHeader className="gap-1 text-left">
+          <AlertDialogTitle className="truncate text-base">Delete {client?.email}?</AlertDialogTitle>
+          <AlertDialogDescription className="text-[13px]">
+            The client is removed from every inbound on the panel and loses its VPN access straight away. This can&apos;t be undone.
+            {customer ? " The customer and their payments are kept." : null}
           </AlertDialogDescription>
         </AlertDialogHeader>
-        <AlertDialogFooter className="grid grid-cols-2 gap-2 pt-2 sm:flex sm:flex-row sm:justify-end">
-          <AlertDialogCancel disabled={loading} className="rounded-md">Cancel</AlertDialogCancel>
+
+        <dl className="divide-y rounded-lg border text-[13px]">
+          <Row label="Client" value={client?.email} />
+          {customer && <Row label="Customer" value={customer} />}
+          <Row label={inboundNames.length > 1 ? "Inbounds" : "Inbound"} value={inboundNames.length ? inboundNames.join(", ") : `#${inboundId}`} />
+          <Row label="Data used" value={<span className="tabular-nums">{tidy(client?.traffic?.totalUsedFormatted || "0 B")}</span>} />
+        </dl>
+
+        <AlertDialogFooter className="grid grid-cols-2 gap-2 sm:flex sm:justify-end">
+          <AlertDialogCancel disabled={loading}>Cancel</AlertDialogCancel>
           <AlertDialogAction
             onClick={(e) => {
               e.preventDefault();
               handleDelete();
             }}
             disabled={loading || countdown > 0}
-            className="bg-destructive text-white hover:bg-destructive/90 min-w-[140px] transition-all rounded-md"
+            className={cn(buttonVariants({ variant: "destructive" }), "min-w-[132px]")}
           >
             {loading ? (
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              <Loader2 className="animate-spin" />
             ) : countdown > 0 ? (
-              `Confirm (${countdown}s)`
+              <span className="tabular-nums">Delete ({countdown}s)</span>
             ) : (
-              "Confirm Deletion"
+              <>
+                <Trash2 /> Delete client
+              </>
             )}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+function Row({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4 px-3 py-2">
+      <dt className="shrink-0 text-muted-foreground">{label}</dt>
+      <dd className="min-w-0 truncate text-right font-medium">{value}</dd>
+    </div>
   );
 }
