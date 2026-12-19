@@ -184,7 +184,52 @@ location / {
 Also on the VPS:
 
 - **Firewall:** allow only SSH (2222), 80 and 443 from anywhere (`ufw default deny incoming`). Keep the 3x-ui panel's own port reachable only from your own address, or over an SSH tunnel, and leave the VPN's inbound ports open.
-- **Cloudflare, if the site goes through its proxy:** turn on Bot Fight Mode and a rate-limiting rule for `/api/*`, and make nginx read the real visitor address (`real_ip_header CF-Connecting-IP;` with Cloudflare's address ranges in `set_real_ip_from`). Otherwise every visitor looks like a Cloudflare address and shares one limit. Behind Cloudflare the usage page's connection test measures the route to Cloudflare, not to the VPS, so leave the site's DNS record unproxied if that test matters more.
+- **Cloudflare, if the site goes through its proxy:** turn on Bot Fight Mode and a rate-limiting rule for `/api/*`, and make nginx read the real visitor address (`real_ip_header CF-Connecting-IP;` with Cloudflare's address ranges in `set_real_ip_from`; on the VPS, `include snippets/cloudflare-realip.conf;`). Otherwise every visitor looks like a Cloudflare address and shares one limit.
+
+**The connection test's own address.** Behind Cloudflare a test through the site measures the detour through Cloudflare's nearest edge (Mumbai, for Sri Lanka): about 120 to 150 ms where the VPS itself is 50. So the usage page tests against `ping.nextune.live`, a **DNS only** (grey cloud) A record to the VPS, the same route the VPN takes. The client reads it at build time from the `NEXT_PUBLIC_PING_URL` repository variable (`https://ping.nextune.live:2053`; port 443 on the VPS is the VPN's). If it can't be reached from a visitor's network, the page tests through the site instead. nginx answers only `/api/ping` there, and lets the site's pages read the reply:
+
+```nginx
+# http block (conf.d/nextunelk-limits.conf)
+map $http_origin $nl_ping_cors {
+    default "";
+    "https://web.nextune.live"      $http_origin;
+    "https://web.nextune.live:2053" $http_origin;
+}
+
+server {
+    listen 2053 ssl;
+    listen [::]:2053 ssl;
+    server_name ping.nextune.live;
+    ssl_certificate     /root/cert/nextune.live/fullchain.pem;   # *.nextune.live
+    ssl_certificate_key /root/cert/nextune.live/privkey.pem;
+
+    limit_conn nl_conn 30;
+    limit_req_status 429;
+    limit_conn_status 429;
+    add_header Access-Control-Allow-Origin $nl_ping_cors always;
+    add_header Access-Control-Expose-Headers "Retry-After" always;
+    add_header Vary "Origin" always;
+
+    location = /api/ping {
+        limit_req zone=nl_api burst=40 nodelay;
+        proxy_pass http://127.0.0.1:8001;
+        proxy_http_version 1.1;
+        proxy_set_header Host web.nextune.live;   # the API answers only its own host
+        # The API sends its own Access-Control-Allow-Origin: *; two copies make
+        # browsers refuse the reply, so only nginx's (the site's origin) is kept.
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Expose-Headers;
+        proxy_hide_header Vary;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+    }
+
+    location / {
+        return 404;
+    }
+}
+```
 
 ### 3.5 Setup guides
 
@@ -228,10 +273,12 @@ Configure in GitHub Repository Settings → Secrets and Variables → Actions:
 | `VPS_USER` | `deploy` |
 | `VPS_SSH_KEY` | Private SSH key for the deploy user |
 | `VPS_SSH_PASSPHRASE` | The passphrase of that key |
-| `NEXT_PUBLIC_API_BASE_URL` | Leave empty (the API is on the same origin under `/api`) |
+| `NEXT_PUBLIC_API_BASE_URL` | Don't set it: the site calls the API on whichever address the page was opened on (443 or 2053), and a fixed one breaks the other |
 | `NEXT_PUBLIC_ADMIN_URI_PATH` | Secret admin URI path |
 
 SSH goes to port 2222.
+
+Repository **variable** (not a secret) `NEXT_PUBLIC_PING_URL`: `https://ping.nextune.live:2053`, the connection test's direct address (section 3.4). Left unset, the test runs through the site.
 
 Optional: a repository **variable** (not a secret) `PUBLIC_URL`, for example `https://web.nextune.live`. When set, each deploy also checks `/api/health` and `/usage` through the public address, so a broken reverse proxy fails the run too.
 

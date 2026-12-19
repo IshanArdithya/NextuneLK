@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { adminBase, mockApi } from "./mock-api";
+import { adminBase, mockApi, PING_HOST } from "./mock-api";
 
 // Customers are linked to panel clients by the panel's record id, payments
 // belong to a client, and the usage page takes private links.
@@ -131,6 +131,25 @@ test.describe("usage page", () => {
     await mockApi(page);
     await page.goto("/usage?u=subdilini");
     await expect(page.getByText(/^No problems right now\. Ping \d+ ms\.$/)).toBeVisible({ timeout: 10_000 });
+  });
+
+  test("the check goes straight to the server's own address, not through the site", async ({ page }) => {
+    const calls = await mockApi(page);
+    await page.goto("/usage?u=subdilini");
+    await expect(page.getByText(/^No problems right now\. Ping \d+ ms\.$/)).toBeVisible({ timeout: 10_000 });
+    const pings = calls.filter((c) => c.path === "/ping");
+    expect(pings.length).toBe(21);
+    expect(pings.every((c) => c.host === PING_HOST)).toBe(true);
+  });
+
+  test("when that address can't be reached, the check goes through the site instead", async ({ page }) => {
+    const calls = await mockApi(page, { pingHostDown: true });
+    await page.goto("/usage?u=subdilini");
+    await expect(page.getByText(/^No problems right now\. Ping \d+ ms\.$/)).toBeVisible({ timeout: 10_000 });
+    const site = new URL(page.url()).host;
+    const pings = calls.filter((c) => c.path === "/ping");
+    expect(pings.filter((c) => c.host === PING_HOST)).toHaveLength(1);
+    expect(pings.filter((c) => c.host === site)).toHaveLength(21);
   });
 
   test("a high ping says it is slow, against the usual ping", async ({ page }) => {

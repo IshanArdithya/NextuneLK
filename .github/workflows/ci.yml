@@ -75,6 +75,8 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
       # Any path works for the tests; the real one is a secret used only at deploy.
       NEXT_PUBLIC_ADMIN_URI_PATH: ci-admin
+      # The connection check's direct address; the e2e mocks answer it.
+      NEXT_PUBLIC_PING_URL: https://ping.e2e.test
     steps:
       - uses: actions/checkout@v4
 

@@ -725,7 +725,7 @@ function UsageDashboardInner() {
         </div>
         <div className="rounded-3xl bg-white/60 p-6">
           <p className="text-[18px] font-bold">Connected but nothing loads?</p>
-          <p className="mt-1 text-[17px]">Turn the VPN off and on again, or restart your Wi-Fi router or phone. Then check here that your plan is still active.</p>
+          <p className="mt-1 text-[17px]">Turn the VPN off and on again, or restart your Wi-Fi router or device. Then check here that your plan is still active.</p>
         </div>
       </div>
     </section>
